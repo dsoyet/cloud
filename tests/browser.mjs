@@ -186,13 +186,29 @@ try {
   await host.getByRole('dialog', { name: '全屏缩略图' }).waitFor();
   await host.getByRole('button', { name: '退出全屏' }).click();
 
-  const newPage = context.waitForEvent('page');
+  const fileListUrl = page.url();
+  const windowCount = context.pages().length;
+  const player = host.getByRole('dialog', { name: '115 官方播放器' });
+  const frame = player.frameLocator('iframe[title="115 视频播放"]');
+  const playerPath = 'https://115.com/players/video/Clip123';
   await grid.getByRole('button', { name: '测试视频' }).click();
-  const player = await newPage;
-  await player.waitForURL('https://115.com/players/video/Clip123');
-  assert.equal(await player.locator('cloud115-explorer').count(), 0);
-  await player.close();
-  await page.bringToFront();
+  await player.waitFor();
+  assert.equal(await player.locator('iframe').getAttribute('src'), playerPath);
+  await frame.locator('body').waitFor();
+  assert.equal(
+    await frame.locator('body').evaluate(() => location.href),
+    playerPath,
+  );
+  assert.equal(await frame.locator('cloud115-explorer').count(), 0);
+  assert.equal(context.pages().length, windowCount);
+  assert.equal(page.url(), fileListUrl);
+  await frame.locator('body').press('Escape');
+  await player.waitFor({ state: 'detached' });
+  await grid.getByRole('button', { name: '测试视频' }).click();
+  await player.getByRole('button', { name: '关闭播放器' }).click();
+  await player.waitFor({ state: 'detached' });
+  assert.equal(await host.getByRole('slider').inputValue(), '8');
+  assert.equal(page.url(), fileListUrl);
 
   await host.getByRole('button', { name: '115 官方界面' }).click();
   await page.waitForURL(/cid=2/);
@@ -228,7 +244,7 @@ try {
     'PASS: 115 App Mode, CDP, MV3 reload, SolidJS and UnoCSS, iframe scope, SPA disposal',
   );
   console.log(
-    'PASS: filtering, columns and storage, pagination, directory tree, fullscreen, original UI, official player window routing',
+    'PASS: filtering, columns and storage, pagination, directory tree, fullscreen, original UI, embedded official player',
   );
 } finally {
   if (cdp) await cdp.send('Browser.close').catch(() => {});

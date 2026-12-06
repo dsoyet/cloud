@@ -19,6 +19,7 @@ import Breadcrumb from './Breadcrumb';
 import Grid from './Grid';
 import Fullscreen from './Fullscreen';
 import TreePanel from './TreePanel';
+import OfficialPlayer from './OfficialPlayer';
 
 const prefs = storage.defineItem('local:explorer-view', {
   fallback: { cid: '0', columns: 5 },
@@ -34,6 +35,7 @@ export default function App(props: { url: Accessor<string> }) {
   const [initialized, setInitialized] = createSignal(false);
   const [tree, setTree] = createSignal(false);
   const [fullscreen, setFullscreen] = createSignal(false);
+  const [playerUrl, setPlayerUrl] = createSignal<string>();
   const [making, setMaking] = createSignal(false);
   const [status, setStatus] = createSignal('');
   let nativeCid = routeCid(props.url()) ?? '0';
@@ -54,6 +56,7 @@ export default function App(props: { url: Accessor<string> }) {
     nativeCid = next;
     setCid(next);
     setOffset(0);
+    setPlayerUrl(undefined);
   });
   const [data, { refetch }] = createResource(
     () => initialized() && shown() && { cid: cid(), offset: offset() },
@@ -84,7 +87,7 @@ export default function App(props: { url: Accessor<string> }) {
   }
   function play(pickcode: string) {
     const url = playbackUrl(pickcode);
-    if (url) window.open(url, '_blank', 'noopener');
+    if (url) setPlayerUrl(url);
     else official();
   }
   async function makeCovers() {
@@ -197,7 +200,11 @@ export default function App(props: { url: Accessor<string> }) {
             </Show>
           </Show>
         </div>
-        <Fullscreen files={files()} onToggle={setFullscreen} />
+        <Fullscreen
+          files={files()}
+          onToggle={setFullscreen}
+          keyboardDisabled={Boolean(playerUrl())}
+        />
         <Show when={tree()}>
           <TreePanel
             onNavigate={(next) => {
@@ -206,6 +213,11 @@ export default function App(props: { url: Accessor<string> }) {
             }}
             onClose={() => setTree(false)}
           />
+        </Show>
+        <Show when={playerUrl()} keyed>
+          {(url) => (
+            <OfficialPlayer url={url} onClose={() => setPlayerUrl(undefined)} />
+          )}
         </Show>
       </section>
     </Show>

@@ -4,6 +4,7 @@ import { getCoverUrl, type FileItem } from '../lib/model';
 export default function Fullscreen(props: {
   files: FileItem[];
   onToggle: (value: boolean) => void;
+  keyboardDisabled: boolean;
 }) {
   const [active, setActive] = createSignal(false);
   const [fsCols, setFsCols] = createSignal(5);
@@ -40,6 +41,7 @@ export default function Fullscreen(props: {
   function key(e: KeyboardEvent) {
     const target = e.composedPath()[0];
     if (
+      props.keyboardDisabled ||
       e.defaultPrevented ||
       e.repeat ||
       e.altKey ||
