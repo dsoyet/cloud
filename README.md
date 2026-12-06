@@ -1,0 +1,42 @@
+# Cloud115
+
+在 Windows 上以 115 浏览器 App Mode 运行网盘。Explorer 视图提供缩略图、目录树、分页和全屏图库。使用「115 官方界面」可继续使用原生文件管理、上传、下载和播放入口。
+
+## 开发
+
+在项目目录内运行：
+
+```powershell
+./scripts/Setup.ps1
+./scripts/Dev.ps1
+pnpm inspect --port 9335
+```
+
+Setup 复用符合版本要求的内置 Node.js 和 pnpm。Dev 检测已安装的 115，使用本地开发 Profile，并自动加载 WXT 开发产物。第一次使用时在 App Mode 窗口人工登录。若 115 启动后停在首页，点击「存储」进入网盘文件页。可以用 `-BrowserPath` 指定浏览器，`-Port` 指定本地 CDP 端口。
+
+WXT 自动监听源文件变化。开发中的完整扩展重载可用 Alt+R，或在浏览器扩展页点击「重新加载」。诊断默认记录结构、状态和控制台级别计数。需要图片时可显式传入 `pnpm inspect --screenshot`，截图保存在 Windows 本地应用缓存，可能包含可见文件信息。
+
+```powershell
+pnpm typecheck
+pnpm lint
+pnpm format
+pnpm test
+pnpm build
+pnpm test:browser
+pnpm zip
+```
+
+浏览器自动化启动一个空白临时 Profile，使用模拟目录和播放路由。设置 `CLOUD115_BROWSER` 可指定用于自动化的 115 可执行文件。
+
+## 安装和更新
+
+运行 `pnpm build` 生成正式扩展，然后运行 `./scripts/Deploy.ps1 -Action Install`。安装脚本复制扩展至稳定目录、创建开始菜单中的 Cloud115 快捷方式，并为正式 Profile 打开扩展管理页。开启开发者模式，选择「加载已解压的扩展程序」，使用脚本输出的扩展目录。如果已经通过该目录加载，更新时重新构建、运行 `-Action Update`，然后在管理页重载 Cloud115 并刷新网盘。也可运行 `pnpm zip` 生成归档。
+
+卸载时运行 `./scripts/Deploy.ps1 -Action Uninstall`，并在扩展页移除 Cloud115。正式 Profile、登陆状态和已有网盘文件保留。需要使用浏览器原默认 Profile 时，可在部署时显式传入 `-DefaultProfile`。正式快捷方式使用 App Mode，未开启调试端口。
+
+## 文档
+
+- [原项目分析](docs/legacy-analysis.md)
+- [开发环境报告](docs/development-environment.md)
+- [浏览器兼容性与测试结果](docs/browser-compatibility.md)
+- [功能迁移清单](docs/migration-status.md)
