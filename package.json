@@ -1,0 +1,45 @@
+{
+  "name": "cloud115",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows 资源管理器风格的 115 网盘扩展",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24.22.3 <25",
+    "pnpm": "11.25.0"
+  },
+  "scripts": {
+    "dev": "wxt --host 127.0.0.1",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --check .",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "node tests/browser.mjs",
+    "inspect": "node scripts/inspect.mjs",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "solid-js": "1.9.20",
+    "@violentmonkey/dom": "2.2.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "@wxt-dev/module-solid": "1.1.4",
+    "@wxt-dev/unocss": "1.0.1",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.8",
+    "globals": "16.5.0",
+    "playwright": "1.65.2",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "unocss": "66.13.1",
+    "vite": "8.4.1",
+    "wxt": "0.21.5"
+  }
+}
