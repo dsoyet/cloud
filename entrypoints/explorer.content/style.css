@@ -1,0 +1,68 @@
+#explorer-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483500;
+  background: #f0f2f5;
+  color: #1f2937;
+  overflow: hidden;
+  font:
+    14px 'Segoe UI',
+    'Microsoft YaHei UI',
+    sans-serif;
+}
+#explorer-root button,
+.open-explorer {
+  font: inherit;
+  cursor: pointer;
+}
+#explorer-root button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+#explorer-root button:focus-visible,
+#explorer-root input:focus-visible,
+.open-explorer:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.open-explorer {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483500;
+  background: #fff;
+  color: #334155;
+  border: 1px solid #b7c2cf;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+.explorer-action {
+  background: #fff;
+  color: #334155;
+  border: 1px solid #b7c2cf;
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+.explorer-card {
+  display: block;
+  width: 100%;
+  border: 1px solid transparent;
+  padding: 0;
+  text-align: left;
+}
+.explorer-card:hover {
+  border-color: #93c5fd;
+}
+.explorer-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  border-bottom: 1px solid #dae0e7;
+  background: #fff;
+}
+.explorer-status {
+  color: #475569;
+}
