@@ -395,7 +395,7 @@ try {
         recorder.onstop = resolve;
       });
       recorder.start();
-      for (let frame = 0; frame < 10; frame++) {
+      for (let frame = 0; frame < 24; frame++) {
         ctx.fillStyle = frame % 2 ? '#204a75' : '#152541';
         ctx.fillRect(0, 0, 160, 90);
         await new Promise((resolve) => setTimeout(resolve, 80));
@@ -413,6 +413,16 @@ try {
   await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
   const media = legacy.locator('video');
   assert.equal(await media.evaluate((el) => el.videoWidth), 160);
+  const automatic = await media.evaluate(async (el) => {
+    for (let attempt = 0; attempt < 25 && el.currentTime < 0.15; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    return { time: el.currentTime, playing: !el.paused || el.ended };
+  });
+  assert.ok(
+    automatic.playing && automatic.time >= 0.15,
+    'one click starts playback without a second user gesture',
+  );
   async function assertRenderedVideo() {
     // Decoding can succeed while the Babylon canvas stays black. Inspect its rendered pixels.
     let pixel = [0, 0, 0];

@@ -32,8 +32,9 @@ export function mountScene(
     cam.keysUp = [];
     cam.keysDown = [];
 
-    // The source controller starts playback. Keep the legacy loop=false for playlist ended events.
-    const textureSettings = { autoPlay: false, loop: false };
+    // Let the player own this shared video element. Babylon's non-autoplay
+    // texture initialization otherwise plays and pauses it to capture a still.
+    const textureSettings = { independentVideoSource: true };
     const vidTex = new VideoTexture(
       'vt',
       video,
