@@ -71,9 +71,20 @@ export default function VideoPlayer(props: {
   }
 
   function play() {
-    void video.play().catch(() => {
-      if (!lifetime.signal.aborted) toast('按空格开始播放');
-    });
+    const selection = requestNumber;
+    const isCurrent = () =>
+      !lifetime.signal.aborted && selection === requestNumber;
+    void video
+      .play()
+      .catch((error: DOMException) => {
+        if (!isCurrent() || error.name === 'AbortError') return;
+        if (error.name !== 'NotAllowedError' || video.muted) throw error;
+        video.muted = true;
+        return video.play();
+      })
+      .catch(() => {
+        if (isCurrent()) toast('按空格开始播放');
+      });
   }
 
   function applySource(url: string, resume = 0) {
@@ -103,7 +114,9 @@ export default function VideoPlayer(props: {
     if (!direct && Hls.isSupported()) {
       const player = new Hls({ ...legacyPlayback.hls });
       hls = player;
-      player.on(Hls.Events.MANIFEST_PARSED, play);
+      player.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (hls === player) play();
+      });
       player.on(Hls.Events.ERROR, (_, detail) => {
         if (!detail.fatal || hls !== player) return;
         if (import.meta.env.DEV)
@@ -378,8 +391,6 @@ export default function VideoPlayer(props: {
           video = el;
         }}
         playsinline
-        autoplay
-        muted
         loop={false}
         data-explorer-media
         onLoadedMetadata={() =>

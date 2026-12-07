@@ -31,4 +31,6 @@
 
 0.1.7 将视频播放控制交给 Explorer 播放器，避免 Babylon 抓取首帧时暂停视频。用 115 App Mode 验证了单击真实 HLS 视频后静音自动播放，浏览器回归测试也检查了按下任何快捷键前的播放进度。
 
+0.1.8 单击视频默认有声播放。浏览器因自动播放策略拒绝时，播放器会静音重试。115 App Mode 使用带音轨的合成视频验证了自动播放、音轨解码和静音切换。真实 HLS 本次连接中断，未确认音频输出。
+
 相关资料 [WXT 内容脚本与 Shadow Root](https://wxt.dev/guide/essentials/content-scripts.html)、[115 官方视频预览帮助](https://115.com/115115/T496631.html)。

@@ -386,8 +386,17 @@ try {
       canvas.height = 90;
       const ctx = canvas.getContext('2d');
       const capture = canvas.captureStream(12);
+      const audio = new AudioContext();
+      const tone = audio.createOscillator();
+      const gain = audio.createGain();
+      const audioTrack = audio.createMediaStreamDestination();
+      gain.gain.value = 0.01;
+      tone.connect(gain).connect(audioTrack);
+      capture.addTrack(audioTrack.stream.getAudioTracks()[0]);
+      await audio.resume();
+      tone.start();
       const recorder = new MediaRecorder(capture, {
-        mimeType: 'video/webm;codecs=vp8',
+        mimeType: 'video/webm;codecs=vp8,opus',
       });
       const chunks = [];
       recorder.ondataavailable = (event) => chunks.push(event.data);
@@ -403,6 +412,7 @@ try {
       recorder.stop();
       await finished;
       capture.getTracks().forEach((track) => track.stop());
+      await audio.close();
       return [...new Uint8Array(await new Blob(chunks).arrayBuffer())];
     }),
   );
@@ -417,12 +427,19 @@ try {
     for (let attempt = 0; attempt < 25 && el.currentTime < 0.15; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 80));
     }
-    return { time: el.currentTime, playing: !el.paused || el.ended };
+    return {
+      time: el.currentTime,
+      playing: !el.paused || el.ended,
+      muted: el.muted,
+      audioBytes: el.webkitAudioDecodedByteCount,
+    };
   });
   assert.ok(
     automatic.playing && automatic.time >= 0.15,
     'one click starts playback without a second user gesture',
   );
+  assert.equal(automatic.muted, false, 'playback starts unmuted');
+  assert.ok(automatic.audioBytes > 0, 'playback decodes the audio track');
   async function assertRenderedVideo() {
     // Decoding can succeed while the Babylon canvas stays black. Inspect its rendered pixels.
     let pixel = [0, 0, 0];
@@ -456,8 +473,9 @@ try {
     );
   }
   await assertRenderedVideo();
-  assert.equal(await media.evaluate((el) => el.muted), true);
   assert.equal(await media.evaluate((el) => el.loop), false);
+  await canvas.press('m');
+  assert.equal(await media.evaluate((el) => el.muted), true);
   await canvas.press('m');
   assert.equal(await media.evaluate((el) => el.muted), false);
   await canvas.press('v');
