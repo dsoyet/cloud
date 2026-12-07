@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { generate, list, thumbnail } from '../lib/backend';
 import { fileRoute } from '../lib/model';
+import { readSubtitle, readVideo } from '../lib/playback';
 
 export default defineBackground(() => {
   let covering = false;
@@ -19,6 +20,14 @@ export default defineBackground(() => {
     let operation: Promise<unknown>;
     try {
       if (
+        typeof msg.pickcode === 'string' &&
+        (msg.type === 'explorer:video' || msg.type === 'explorer:subtitle')
+      ) {
+        operation =
+          msg.type === 'explorer:video'
+            ? readVideo(msg.pickcode)
+            : readSubtitle(msg.pickcode);
+      } else if (
         msg.type === 'explorer:list' &&
         typeof msg.cid === 'string' &&
         typeof msg.offset === 'number' &&

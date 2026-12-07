@@ -8,7 +8,13 @@ export default defineConfig({
     name: 'Cloud115',
     minimum_chrome_version: '125',
     permissions: ['storage'],
-    host_permissions: ['https://webapi.115.com/*', 'https://cdnimg.115.com/*'],
+    host_permissions: [
+      'https://webapi.115.com/*',
+      'https://cdnimg.115.com/*',
+      'https://cdnuni.115.com/*',
+      'https://cdnfhnfdfs.115.com/*',
+      'https://cdnfhnfile.115cdn.net/*',
+    ],
   },
   vite: () => ({ build: { target: 'chrome125' } }),
   hooks: {

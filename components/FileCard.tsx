@@ -5,7 +5,7 @@ import { cachedCover } from '../lib/api';
 export default function FileCard(props: {
   file: FileItem;
   onFolderClick: (cid: string) => void;
-  onPlay: (pc: string) => void;
+  onPlay: (file: FileItem) => void;
 }) {
   const f = props.file;
   const folder = isFolder(f);
@@ -16,7 +16,7 @@ export default function FileCard(props: {
 
   const handleClick = () => {
     if (folder && f.cid) props.onFolderClick(f.cid);
-    else if (!folder) props.onPlay(f.pc ?? '');
+    else if (!folder) props.onPlay(f);
   };
 
   return (

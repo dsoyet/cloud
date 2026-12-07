@@ -14,12 +14,14 @@ import {
   playbackUrl,
   routeCid,
   visibleFiles,
+  type FileItem,
 } from '../lib/model';
 import Breadcrumb from './Breadcrumb';
 import Grid from './Grid';
 import Fullscreen from './Fullscreen';
 import TreePanel from './TreePanel';
 import OfficialPlayer from './OfficialPlayer';
+import VideoPlayer from './VideoPlayer';
 
 const prefs = storage.defineItem('local:explorer-view', {
   fallback: { cid: '0', columns: 5 },
@@ -36,6 +38,11 @@ export default function App(props: { url: Accessor<string> }) {
   const [tree, setTree] = createSignal(false);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [playerUrl, setPlayerUrl] = createSignal<string>();
+  const [track, setTrack] = createSignal<{
+    pickcode: string;
+    name: string;
+    cid: string;
+  }>();
   const [making, setMaking] = createSignal(false);
   const [status, setStatus] = createSignal('');
   let nativeCid = routeCid(props.url()) ?? '0';
@@ -57,6 +64,7 @@ export default function App(props: { url: Accessor<string> }) {
     setCid(next);
     setOffset(0);
     setPlayerUrl(undefined);
+    setTrack(undefined);
   });
   const [data, { refetch }] = createResource(
     () => initialized() && shown() && { cid: cid(), offset: offset() },
@@ -85,10 +93,10 @@ export default function App(props: { url: Accessor<string> }) {
       location.assign(nativeFolder(cid()) + '#cloud115-official');
     else setShown(false);
   }
-  function play(pickcode: string) {
-    const url = playbackUrl(pickcode);
-    if (url) setPlayerUrl(url);
-    else official();
+  function play(file: FileItem) {
+    if (file.pc && playbackUrl(file.pc)) {
+      setTrack({ pickcode: file.pc, name: file.n, cid: cid() });
+    } else official();
   }
   async function makeCovers() {
     if (making() || !confirm('为当前页最多 5 个视频提交封面生成请求？')) return;
@@ -203,7 +211,7 @@ export default function App(props: { url: Accessor<string> }) {
         <Fullscreen
           files={files()}
           onToggle={setFullscreen}
-          keyboardDisabled={Boolean(playerUrl())}
+          keyboardDisabled={Boolean(playerUrl() || track())}
         />
         <Show when={tree()}>
           <TreePanel
@@ -217,6 +225,18 @@ export default function App(props: { url: Accessor<string> }) {
         <Show when={playerUrl()} keyed>
           {(url) => (
             <OfficialPlayer url={url} onClose={() => setPlayerUrl(undefined)} />
+          )}
+        </Show>
+        <Show when={track()} keyed>
+          {(file) => (
+            <VideoPlayer
+              {...file}
+              onClose={() => setTrack(undefined)}
+              onOfficial={(pickcode) => {
+                setTrack(undefined);
+                setPlayerUrl(playbackUrl(pickcode));
+              }}
+            />
           )}
         </Show>
       </section>

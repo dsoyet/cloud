@@ -1,6 +1,6 @@
 {
   "name": "cloud115",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Windows 资源管理器风格的 115 网盘扩展",
   "license": "MIT",
@@ -23,8 +23,10 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
-    "solid-js": "1.9.20",
-    "@violentmonkey/dom": "2.2.1"
+    "@babylonjs/core": "9.38.1",
+    "@violentmonkey/dom": "2.2.1",
+    "hls.js": "1.7.4",
+    "solid-js": "1.9.20"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

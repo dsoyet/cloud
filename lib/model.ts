@@ -114,15 +114,21 @@ export function parsePage(value: unknown): PageData {
     const f = entry(raw);
     const fid = id(f.fid);
     const cid = id(f.cid);
-    if (typeof f.n !== 'string' || (!fid && !cid)) return [];
+    const name = typeof f.n === 'string' ? f.n : f.file_name;
+    if (typeof name !== 'string' || (!fid && !cid)) return [];
     return [
       {
-        n: f.n,
+        n: name,
         fid,
         cid,
         iv: Number(f.iv) || 0,
         ec: Number(f.ec) || 0,
-        pc: typeof f.pc === 'string' ? f.pc : undefined,
+        pc:
+          typeof f.pc === 'string'
+            ? f.pc
+            : typeof f.pick_code === 'string'
+              ? f.pick_code
+              : undefined,
         u: typeof f.u === 'string' ? f.u : undefined,
         sha: typeof f.sha === 'string' ? f.sha : undefined,
       },

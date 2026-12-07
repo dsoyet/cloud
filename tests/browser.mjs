@@ -24,6 +24,9 @@ assert.deepEqual(manifest.permissions, ['storage']);
 assert.deepEqual(manifest.host_permissions, [
   'https://webapi.115.com/*',
   'https://cdnimg.115.com/*',
+  'https://cdnuni.115.com/*',
+  'https://cdnfhnfdfs.115.com/*',
+  'https://cdnfhnfile.115cdn.net/*',
 ]);
 assert.equal(manifest.content_scripts[0].world, 'ISOLATED');
 assert.equal(manifest.content_scripts[0].all_frames, true);
@@ -73,10 +76,14 @@ try {
   assert.ok(page);
   const appWindow = await context.newCDPSession(page);
   assert.ok((await appWindow.send('Browser.getWindowForTarget')).windowId);
+  let clipBuffer;
   await context.route(
     /^https?:\/\/(?:115\.com|cdnimg\.115\.com|example\.test)\//,
     (route) => {
       const url = new URL(route.request().url());
+      if (url.pathname === '/media/fixture.webm' && clipBuffer) {
+        return route.fulfill({ body: clipBuffer, contentType: 'video/webm' });
+      }
       if (
         url.pathname === '/storage/allfiles' ||
         url.pathname === '/unmatched' ||
@@ -99,12 +106,27 @@ try {
   async function stubLibrary(worker) {
     return worker.evaluate(() => {
       const original = globalThis.fetch;
+      globalThis.playerFixtureRequests = [];
       globalThis.fetch = async (input, opts) => {
         const url = new URL(String(input));
         if (url.origin !== 'https://webapi.115.com')
           return original(input, opts);
         if (url.pathname === '/files/cover')
           return Response.json({ state: true });
+        if (url.pathname === '/files/video') {
+          const code = url.searchParams.get('pickcode');
+          globalThis.playerFixtureRequests.push(code);
+          return Response.json(
+            code === 'ClipBlocked'
+              ? { state: false, code: 911 }
+              : {
+                  state: true,
+                  video_url: 'https://115.com/media/fixture.webm',
+                  file_name: code === 'ClipNext' ? '测试视频 2' : '测试视频',
+                  parent_id: '2',
+                },
+          );
+        }
         const cid = url.searchParams.get('cid');
         const offset = url.searchParams.get('offset');
         const path = [
@@ -120,7 +142,11 @@ try {
         };
         const data =
           cid === '2'
-            ? [clip]
+            ? [
+                clip,
+                { ...clip, fid: '21', n: '测试视频 2', pc: 'ClipNext' },
+                { ...clip, fid: '22', n: '需官方播放', pc: 'ClipBlocked' },
+              ]
             : offset === '100'
               ? [clip]
               : [
@@ -130,7 +156,7 @@ try {
                 ];
         return Response.json({
           state: true,
-          count: cid === '0' ? 120 : 1,
+          count: cid === '0' ? 120 : data.length,
           data,
           path,
         });
@@ -179,7 +205,8 @@ try {
   await host.getByRole('button', { name: '目录树', exact: true }).click();
   const tree = host.getByRole('dialog', { name: '目录树' });
   await tree.getByRole('button', { name: '📁 样本目录', exact: true }).click();
-  await grid.getByRole('button', { name: '测试视频' }).waitFor();
+  const videoCard = grid.locator('button[title="测试视频"]');
+  await videoCard.waitFor();
   assert.equal(await grid.getByRole('button', { name: '样本目录' }).count(), 0);
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   await page.keyboard.press('f');
@@ -188,10 +215,87 @@ try {
 
   const fileListUrl = page.url();
   const windowCount = context.pages().length;
+  clipBuffer = Buffer.from(
+    await page.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 160;
+      canvas.height = 90;
+      const ctx = canvas.getContext('2d');
+      const capture = canvas.captureStream(12);
+      const recorder = new MediaRecorder(capture, {
+        mimeType: 'video/webm;codecs=vp8',
+      });
+      const chunks = [];
+      recorder.ondataavailable = (event) => chunks.push(event.data);
+      const finished = new Promise((resolve) => {
+        recorder.onstop = resolve;
+      });
+      recorder.start();
+      for (let frame = 0; frame < 10; frame++) {
+        ctx.fillStyle = frame % 2 ? '#204a75' : '#152541';
+        ctx.fillRect(0, 0, 160, 90);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      recorder.stop();
+      await finished;
+      capture.getTracks().forEach((track) => track.stop());
+      return [...new Uint8Array(await new Blob(chunks).arrayBuffer())];
+    }),
+  );
+  assert.ok(clipBuffer.length > 100);
+  const legacy = host.getByRole('dialog', { name: 'Explorer 播放器' });
+  const canvas = legacy.locator('canvas');
+  await videoCard.click();
+  await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
+  const media = legacy.locator('video');
+  assert.equal(await media.evaluate((el) => el.videoWidth), 160);
+  assert.equal(await media.evaluate((el) => el.muted), true);
+  assert.equal(await media.evaluate((el) => el.loop), false);
+  await canvas.press('m');
+  assert.equal(await media.evaluate((el) => el.muted), false);
+  await canvas.press('v');
+  assert.equal(await canvas.getAttribute('data-mode'), 'sbs');
+  await canvas.press('ArrowDown');
+  await legacy.getByRole('status').filter({ hasText: '2/3' }).waitFor();
+  await canvas.press('q');
+  await legacy.waitFor({ state: 'detached' });
+  await videoCard.waitFor();
+  await videoCard.click();
+  await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
+  await media.evaluate((el) => el.pause());
+  await canvas.press('a');
+  await legacy
+    .getByRole('status')
+    .filter({ hasText: '自动连播: ON' })
+    .waitFor();
+  const switches = await worker.evaluate(
+    () =>
+      globalThis.playerFixtureRequests.filter((code) => code === 'ClipNext')
+        .length,
+  );
+  await media.evaluate((el) => el.dispatchEvent(new Event('ended')));
+  await worker.evaluate(async (previous) => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (
+        globalThis.playerFixtureRequests.filter((code) => code === 'ClipNext')
+          .length > previous
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('Automatic playback did not request the next video');
+  }, switches);
+  await canvas.press('Escape');
+  await legacy.waitFor({ state: 'detached' });
+  assert.equal(context.pages().length, windowCount);
+  assert.equal(page.url(), fileListUrl);
+
   const player = host.getByRole('dialog', { name: '115 官方播放器' });
   const frame = player.frameLocator('iframe[title="115 视频播放"]');
-  const playerPath = 'https://115.com/players/video/Clip123';
-  await grid.getByRole('button', { name: '测试视频' }).click();
+  const playerPath = 'https://115.com/players/video/ClipBlocked';
+  const blocked = grid.locator('button[title="需官方播放"]');
+  await blocked.click();
+  await legacy.getByRole('button', { name: '用 115 官方播放器打开' }).click();
   await player.waitFor();
   assert.equal(await player.locator('iframe').getAttribute('src'), playerPath);
   await frame.locator('body').waitFor();
@@ -204,7 +308,8 @@ try {
   assert.equal(page.url(), fileListUrl);
   await frame.locator('body').press('Escape');
   await player.waitFor({ state: 'detached' });
-  await grid.getByRole('button', { name: '测试视频' }).click();
+  await blocked.click();
+  await legacy.getByRole('button', { name: '用 115 官方播放器打开' }).click();
   await player.getByRole('button', { name: '关闭播放器' }).click();
   await player.waitFor({ state: 'detached' });
   assert.equal(await host.getByRole('slider').inputValue(), '8');
@@ -244,7 +349,7 @@ try {
     'PASS: 115 App Mode, CDP, MV3 reload, SolidJS and UnoCSS, iframe scope, SPA disposal',
   );
   console.log(
-    'PASS: filtering, columns and storage, pagination, directory tree, fullscreen, original UI, embedded official player',
+    'PASS: filtering, columns and storage, pagination, directory tree, fullscreen, legacy video, and embedded official fallback',
   );
 } finally {
   if (cdp) await cdp.send('Browser.close').catch(() => {});

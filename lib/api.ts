@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { createSignal } from 'solid-js';
 import type { Command } from './backend';
 import { PAGE_SIZE, type PageData } from './model';
+import type { VideoInfo } from './playback';
 
 export type { FileItem } from './model';
 export { getCoverUrl, isFolder } from './model';
@@ -18,6 +19,14 @@ async function request<T>(message: Command): Promise<T> {
 
 export function fetchFiles(cid: string, offset = 0, limit = PAGE_SIZE) {
   return request<PageData>({ type: 'explorer:list', cid, offset, limit });
+}
+
+export function fetchVideo(pickcode: string) {
+  return request<VideoInfo>({ type: 'explorer:video', pickcode });
+}
+
+export function fetchSubtitle(pickcode: string) {
+  return request<string | null>({ type: 'explorer:subtitle', pickcode });
 }
 
 export function genCovers(cid: string, offset: number) {

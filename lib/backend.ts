@@ -1,6 +1,8 @@
 import { API, CDN, directoryUrl, id, PAGE_SIZE, parsePage } from './model.ts';
 
 export type Command =
+  | { type: 'explorer:video'; pickcode: string }
+  | { type: 'explorer:subtitle'; pickcode: string }
   | { type: 'explorer:list'; cid: string; offset: number; limit: number }
   | { type: 'explorer:covers'; cid: string; offset: number }
   | { type: 'explorer:image'; url: string };

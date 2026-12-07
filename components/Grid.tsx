@@ -7,7 +7,7 @@ export default function Grid(props: {
   cols: number;
   onFolderClick: (cid: string) => void;
   onPageChange: (offset: number) => void;
-  onPlay: (pc: string) => void;
+  onPlay: (file: FileItem) => void;
   offset: number;
   total: number;
 }) {
