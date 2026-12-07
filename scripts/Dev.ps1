@@ -12,6 +12,6 @@ $env:CLOUD115_CDP_PORT = "$Port"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    pnpm dev
+    & $pnpm dev
     if ($LASTEXITCODE -ne 0) { throw 'WXT dev stopped with an error.' }
 } finally { Pop-Location }

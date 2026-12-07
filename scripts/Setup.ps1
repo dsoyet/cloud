@@ -3,17 +3,29 @@ param([switch]$CheckOnly, [switch]$SkipInstall)
 
 . (Join-Path $PSScriptRoot 'windows.ps1')
 $root = Split-Path -Parent $PSScriptRoot
-$package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
+$package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $pnpmVersion = $package.packageManager -replace '^pnpm@', ''
 $nodeVersion = [regex]::Match($package.engines.node, '\d+\.\d+\.\d+').Value
 $minimum = [version]$nodeVersion
 $tools = Join-Path (Get-Cloud115Data) 'Tools'
 Set-Cloud115PnpmDirs
 
+function Get-Cloud115ToolVersion {
+    param([string]$Executable)
+    if (-not $Executable -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) { return }
+    try {
+        $output = & $Executable --version 2>$null
+        if ($LASTEXITCODE -eq 0 -and $output -is [string]) { return $output.Trim() }
+    } catch {
+        Write-Verbose "Cannot query version for $Executable"
+    }
+}
+
 function Install-Cloud115Archive {
     param([string]$Url, [string]$ExpectedHash, [string]$Destination, [string]$Executable)
     $staging = Join-Path ([IO.Path]::GetTempPath()) ('Cloud115-' + [guid]::NewGuid())
     $zip = Join-Path $staging 'download.zip'
+    $ProgressPreference = 'SilentlyContinue'
     New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
     try {
         Invoke-WebRequest -Uri $Url -OutFile $zip -UseBasicParsing
@@ -32,20 +44,32 @@ function Install-Cloud115Archive {
     }
 }
 
-$machine = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-if ($machine -notin @('x64', 'arm64')) { throw "Unsupported Windows architecture: $machine" }
+$architecture = $env:PROCESSOR_ARCHITEW6432
+if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
+$machine = switch ($architecture) {
+    'AMD64' { 'x64' }
+    'ARM64' { 'arm64' }
+    default { throw "Unsupported Windows architecture: $architecture" }
+}
 $nodeDir = Join-Path $tools "node-v$nodeVersion-$machine"
 $pnpmDir = Join-Path $tools "pnpm-v$pnpmVersion-$machine"
 $pnpmFallback = Join-Path $pnpmDir 'pnpm.exe'
 $nodeFallback = Join-Path $nodeDir 'node.exe'
 $nodeCommands = @(Get-Command node.exe -CommandType Application -All -ErrorAction SilentlyContinue |
     Sort-Object { $_.Source -notmatch 'OpenAI\.Codex' } | Select-Object -ExpandProperty Source)
+$runtimePackages = @()
+try {
+    $runtimePackages = @(Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' -ErrorAction Stop |
+        Sort-Object Version -Descending | Where-Object InstallLocation)
+} catch {
+    Write-Verbose 'Codex runtime package lookup is unavailable in this shell.'
+}
+$bundledNode = @($runtimePackages | ForEach-Object { Join-Path $_.InstallLocation 'dependencies\node\bin\node.exe' })
+$bundledPnpm = @($runtimePackages | ForEach-Object { Join-Path $_.InstallLocation 'dependencies\bin\fallback\pnpm.cmd' })
 $node = $null
-foreach ($path in (@($env:CLOUD115_NODE_EXE) + $nodeCommands + @($env:CODEX_MCP_NODE_PATH, $nodeFallback))) {
-    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-    $reported = & $path --version
-    if ($LASTEXITCODE -ne 0 -or ($reported -notmatch '^v24\.\d+\.\d+$')) { continue }
-    if ([version]$reported.Substring(1) -ge $minimum) {
+foreach ($path in (@($env:CLOUD115_NODE_EXE) + $bundledNode + $nodeCommands + @($env:CODEX_MCP_NODE_PATH, $nodeFallback))) {
+    $reported = Get-Cloud115ToolVersion $path
+    if ($reported -and $reported -match '^v(24\.\d+\.\d+)$' -and [version]$Matches[1] -ge $minimum) {
         $node = $path
         break
     }
@@ -57,10 +81,9 @@ if (-not $node -and -not $CheckOnly) {
     $file = "node-v$nodeVersion-win-$machine.zip"
     $sumFile = Invoke-WebRequest -Uri "$base/SHASUMS256.txt" -UseBasicParsing
     $sumText = if ($sumFile.Content -is [byte[]]) { [Text.Encoding]::ASCII.GetString($sumFile.Content) } else { $sumFile.Content }
-    $hash = (($sumText -split "\r?\n") | Where-Object { $_ -match ('^[\da-f]{64}\s+\*?' + [regex]::Escape($file) + '$') } |
-        Select-Object -First 1) -split '\s+'
-    if (-not $hash[0]) { throw 'Official Node.js checksum is unavailable.' }
-    Install-Cloud115Archive "$base/$file" $hash[0] $nodeDir 'node.exe'
+    $sum = [regex]::Match($sumText, '(?im)^([\da-f]{64})[ \t]+\*?' + [regex]::Escape($file) + '\r?$')
+    if (-not $sum.Success) { throw 'Official Node.js checksum is unavailable.' }
+    Install-Cloud115Archive "$base/$file" $sum.Groups[1].Value $nodeDir 'node.exe'
     $node = $nodeFallback
 }
 if (-not $node) { throw "Node.js $($package.engines.node) is unavailable. Run Setup.ps1 to initialize it." }
@@ -70,10 +93,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Node.js cannot start a child process.' }
 
 $pnpm = $null
 $pnpmCommands = @(Get-Command pnpm -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-foreach ($path in ($pnpmCommands + @($pnpmFallback))) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-    $reported = & $path --version
-    if ($LASTEXITCODE -eq 0 -and $reported -eq $pnpmVersion) { $pnpm = $path; break }
+foreach ($path in ($bundledPnpm + $pnpmCommands + @($pnpmFallback))) {
+    if ((Get-Cloud115ToolVersion $path) -eq $pnpmVersion) { $pnpm = $path; break }
 }
 if (-not $pnpm -and -not $CheckOnly) {
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/pnpm/pnpm/releases/tags/v$pnpmVersion"
@@ -86,8 +107,7 @@ if (-not $pnpm -and -not $CheckOnly) {
 }
 if (-not $pnpm) { throw "pnpm $pnpmVersion is unavailable. Run Setup.ps1 to initialize it." }
 $env:PATH = (Split-Path -Parent $pnpm) + ';' + $env:PATH
-$resolvedVersion = & $pnpm --version
-if ($LASTEXITCODE -ne 0 -or $resolvedVersion -ne $pnpmVersion) { throw "Expected pnpm $pnpmVersion." }
+if ((Get-Cloud115ToolVersion $pnpm) -ne $pnpmVersion) { throw "Expected pnpm $pnpmVersion." }
 Write-Host "Node: $node"
 Write-Host "pnpm $pnpmVersion : $pnpm"
 foreach ($utility in @('npm', 'npx', 'corepack')) {

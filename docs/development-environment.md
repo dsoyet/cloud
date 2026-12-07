@@ -2,6 +2,8 @@
 
 Windows 11 Enterprise 上已通过内置 Node.js 24.22.3、pnpm 11.25.0、WXT 0.21.5、Vite 8.4.1、SolidJS 1.9.20、UnoCSS 66.13.1 和 TypeScript 5.9.3 验证。Shell 可以运行内置 Node 并由 Node 再启动子进程。当前 Shell 未提供 npm、npx 或 Corepack。Setup.ps1 从当前命令和 Codex 暴露的 Node 路径发现运行时，不固化安装路径。
 
+普通 Windows PowerShell 也可直接启动。脚本查询已安装的 Codex 运行时包来定位内置 Node 和 pnpm，已验证在没有 Codex 注入的 PATH 和 Node 路径变量时仍可启动 App Mode。
+
 `Setup.ps1` 优先复用内置 Node 和可用 pnpm，找不到匹配的 pnpm 时从官方 GitHub Release 验证 SHA256 后解压独立版。脚本兼容用户已配置的 pnpm 管理 Node（由 PATH 解析）和便携式 Node，完全缺失时从 Node.js 官方发布目录校验并解压固定版本。下载回退分支有实现，在本机实际使用的是内置工具。锁文件、engines、packageManager 及 frozen-lockfile 用于复现。安装到 WindowsApps、注册表或永久 PATH 的步骤均未使用。
 
 | 内容                             | 默认位置                                                   |
