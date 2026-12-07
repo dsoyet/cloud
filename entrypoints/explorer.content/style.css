@@ -111,6 +111,9 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.explorer-file-scroll {
+  scrollbar-width: none;
+}
 .explorer-breadcrumb ol,
 .explorer-breadcrumb li,
 .explorer-toolbar-actions,

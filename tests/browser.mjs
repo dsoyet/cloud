@@ -279,6 +279,13 @@ try {
   await grid.waitFor();
   await page.bringToFront();
   assert.equal(await grid.locator('button').count(), 2);
+  assert.deepEqual(
+    await host.locator('.explorer-file-scroll').evaluate((el) => {
+      const { overflowY, scrollbarWidth } = getComputedStyle(el);
+      return { overflowY, scrollbarWidth };
+    }),
+    { overflowY: 'auto', scrollbarWidth: 'none' },
+  );
   assert.equal(
     await host
       .locator('#explorer-root')

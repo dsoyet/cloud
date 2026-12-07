@@ -253,7 +253,7 @@ export default function App(props: { url: Accessor<string> }) {
             </div>
           </header>
         </Show>
-        <div class="flex-1 overflow-auto p-4">
+        <div class="explorer-file-scroll flex-1 overflow-auto p-4">
           <Show
             when={!data.error}
             fallback={
