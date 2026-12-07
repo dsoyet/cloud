@@ -12,7 +12,7 @@ export function loadFolders(cid: string, fresh = false): Promise<TreeNode[]> {
   if (previous && !fresh) return Promise.resolve(previous);
   const result = gate.then(async () => {
     if (fresh && cid === '0') cache.clear();
-    const page = await fetchFiles(cid, 0, 200);
+    const page = await fetchFiles(cid, 0, 200, fresh);
     const folders = page.data
       .filter(isFolder)
       .map((file) => ({ cid: file.cid!, name: file.n }));

@@ -41,6 +41,7 @@ const child = spawn(
     '--remote-debugging-port=0',
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-backgrounding-occluded-windows',
     '--app=about:blank',
   ],
   { stdio: 'ignore' },
@@ -77,10 +78,26 @@ try {
   const appWindow = await context.newCDPSession(page);
   assert.ok((await appWindow.send('Browser.getWindowForTarget')).windowId);
   let clipBuffer;
+  let directCoverRequests = 0;
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 8;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#406392';
+    ctx.fillRect(0, 0, 8, 8);
+    return canvas.toDataURL().split(',')[1];
+  });
   await context.route(
     /^https?:\/\/(?:115\.com|cdnimg\.115\.com|example\.test)\//,
     (route) => {
       const url = new URL(route.request().url());
+      if (
+        url.hostname === 'cdnimg.115.com' &&
+        (/^\/(?:2{32}|3{32})$/.test(url.pathname) ||
+          url.pathname.endsWith('/cover/fixture.jpg')) &&
+        !route.request().serviceWorker()
+      )
+        directCoverRequests++;
       if (url.pathname === '/media/fixture.webm' && clipBuffer) {
         return route.fulfill({ body: clipBuffer, contentType: 'video/webm' });
       }
@@ -103,66 +120,127 @@ try {
     },
   );
 
+  let fixtureGeneration = 0;
   async function stubLibrary(worker) {
-    return worker.evaluate(() => {
-      const original = globalThis.fetch;
-      globalThis.playerFixtureRequests = [];
-      globalThis.fetch = async (input, opts) => {
-        const url = new URL(String(input));
-        if (url.origin !== 'https://webapi.115.com')
-          return original(input, opts);
-        if (url.pathname === '/files/cover')
-          return Response.json({ state: true });
-        if (url.pathname === '/files/video') {
-          const code = url.searchParams.get('pickcode');
-          globalThis.playerFixtureRequests.push(code);
-          return Response.json(
-            code === 'ClipBlocked'
-              ? { state: false, code: 911 }
-              : {
-                  state: true,
-                  video_url: 'https://115.com/media/fixture.webm',
-                  file_name: code === 'ClipNext' ? '测试视频 2' : '测试视频',
-                  parent_id: '2',
-                },
+    const generation = ++fixtureGeneration;
+    return worker.evaluate(
+      ({ fixturePng, generation }) => {
+        const original = globalThis.fetch;
+        globalThis.playerFixtureRequests = [];
+        globalThis.coverFixtureRequests = [];
+        globalThis.directoryFixtureRequests = [];
+        globalThis.fetch = async (input, opts) => {
+          const url = new URL(String(input));
+          if (url.origin === 'https://cdnimg.115.com') {
+            globalThis.coverFixtureRequests.push({
+              path: url.pathname,
+              at: Date.now(),
+            });
+            if (url.pathname === '/' + '4'.repeat(32)) {
+              return new Response(null, {
+                status: 429,
+                headers: { 'Retry-After': '90' },
+              });
+            }
+            const body = Uint8Array.from(atob(fixturePng), (character) =>
+              character.charCodeAt(0),
+            );
+            return new Response(body, {
+              headers: { 'Content-Type': 'image/png' },
+            });
+          }
+          if (url.origin !== 'https://webapi.115.com')
+            return original(input, opts);
+          if (url.pathname === '/files/cover')
+            return Response.json({ state: true });
+          if (url.pathname === '/files/video') {
+            const code = url.searchParams.get('pickcode');
+            globalThis.playerFixtureRequests.push(code);
+            return Response.json(
+              code === 'ClipBlocked'
+                ? { state: false, code: 911 }
+                : {
+                    state: true,
+                    video_url: 'https://115.com/media/fixture.webm',
+                    file_name: code === 'ClipNext' ? '测试视频 2' : '测试视频',
+                    parent_id: '2',
+                  },
+            );
+          }
+          const cid = url.searchParams.get('cid');
+          const offset = url.searchParams.get('offset');
+          globalThis.directoryFixtureRequests.push(
+            [cid, offset, url.searchParams.get('limit')].join(':'),
           );
-        }
-        const cid = url.searchParams.get('cid');
-        const offset = url.searchParams.get('offset');
-        const path = [
-          { cid: '0', name: '根目录' },
-          ...(cid === '0' ? [] : [{ cid, name: '当前目录' }]),
-        ];
-        const clip = {
-          fid: '20',
-          n: '测试视频',
-          pc: 'Clip123',
-          iv: '1',
-          ec: 0,
+          const path = [
+            { cid: '0', name: '根目录' },
+            ...(cid === '0' ? [] : [{ cid, name: '当前目录' }]),
+          ];
+          const clip = {
+            fid: '20',
+            n: '测试视频',
+            pc: 'Clip123',
+            iv: '1',
+            ec: 0,
+            u:
+              'https://cdnimg.115.com/' +
+              String(generation).repeat(32) +
+              '/' +
+              globalThis.directoryFixtureRequests.length
+                .toString(16)
+                .padStart(8, '0') +
+              '/cover/fixture.jpg',
+          };
+          const data =
+            cid === '429'
+              ? [
+                  {
+                    ...clip,
+                    fid: '24',
+                    u: 'https://cdnimg.115.com/' + '4'.repeat(32),
+                  },
+                  {
+                    ...clip,
+                    fid: '25',
+                    u: 'https://cdnimg.115.com/' + '5'.repeat(32),
+                  },
+                ]
+              : cid === '2'
+                ? [
+                    clip,
+                    {
+                      ...clip,
+                      fid: '21',
+                      n: '测试视频 2',
+                      pc: 'ClipNext',
+                      u: 'https://cdnimg.115.com/' + '2'.repeat(32),
+                    },
+                    {
+                      ...clip,
+                      fid: '22',
+                      n: '需官方播放',
+                      pc: 'ClipBlocked',
+                      u: 'https://cdnimg.115.com/' + '3'.repeat(32),
+                    },
+                  ]
+                : offset === '100'
+                  ? [clip]
+                  : [
+                      { cid: '2', n: '样本目录' },
+                      { n: '过滤项.txt', fid: '30' },
+                      clip,
+                    ];
+          return Response.json({
+            state: true,
+            count: cid === '0' ? 120 : data.length,
+            data,
+            path,
+          });
         };
-        const data =
-          cid === '2'
-            ? [
-                clip,
-                { ...clip, fid: '21', n: '测试视频 2', pc: 'ClipNext' },
-                { ...clip, fid: '22', n: '需官方播放', pc: 'ClipBlocked' },
-              ]
-            : offset === '100'
-              ? [clip]
-              : [
-                  { cid: '2', n: '样本目录' },
-                  { n: '过滤项.txt', fid: '30' },
-                  clip,
-                ];
-        return Response.json({
-          state: true,
-          count: cid === '0' ? 120 : data.length,
-          data,
-          path,
-        });
-      };
-      return globalThis.chrome.runtime.getManifest().name;
-    });
+        return globalThis.chrome.runtime.getManifest().name;
+      },
+      { fixturePng: png, generation },
+    );
   }
 
   const worker =
@@ -173,6 +251,7 @@ try {
   const host = page.locator('cloud115-explorer');
   const grid = host.locator('[data-explorer-grid]');
   await grid.waitFor();
+  await page.bringToFront();
   assert.equal(await grid.locator('button').count(), 2);
   assert.equal(
     await host
@@ -260,6 +339,34 @@ try {
   await tree.getByRole('button', { name: '📁 样本目录', exact: true }).click();
   const videoCard = grid.locator('button[title="测试视频"]');
   await videoCard.waitFor();
+  const covers = grid.locator('img[src^="data:image/png;base64,"]');
+  await covers.nth(2).waitFor();
+  const cold = await worker.evaluate(() => globalThis.coverFixtureRequests);
+  assert.equal(
+    cold.length,
+    3,
+    'one CDN load for each image across both frames',
+  );
+  assert.equal(new Set(cold.map((entry) => entry.path)).size, 3);
+  assert.ok(
+    cold.slice(1).every((entry, index) => entry.at - cold[index].at >= 380),
+  );
+  const directoryReads = () =>
+    worker.evaluate(
+      () =>
+        globalThis.directoryFixtureRequests.filter((key) => key === '2:0:100')
+          .length,
+    );
+  const beforeReopen = await directoryReads();
+  await rootFolder.click();
+  await tree.getByRole('button', { name: '根目录', exact: true }).click();
+  await grid.getByRole('button', { name: '样本目录', exact: false }).click();
+  await covers.nth(2).waitFor();
+  assert.equal(await directoryReads(), beforeReopen);
+  assert.equal(
+    await worker.evaluate(() => globalThis.coverFixtureRequests.length),
+    3,
+  );
   await rootFolder.click();
   await tree.getByRole('button', { name: '关闭', exact: true }).click();
   assert.equal(await rootFolder.getAttribute('aria-expanded'), 'false');
@@ -424,9 +531,24 @@ try {
     context.serviceWorkers()[0] ?? context.waitForEvent('serviceworker');
   // MV3 may start the replacement worker only when the content script sends a message.
   await page.goto('https://115.com/storage/allfiles?cid=2');
-  await stubLibrary(await nextWorker);
+  const restarted = await nextWorker;
+  await stubLibrary(restarted);
   await page.goto('https://115.com/storage/allfiles?cid=2');
   await grid.waitFor();
+  await covers.nth(2).waitFor();
+  assert.equal(
+    await restarted.evaluate(() => globalThis.coverFixtureRequests.length),
+    0,
+  );
+  assert.equal(
+    directCoverRequests,
+    0,
+    'covers are never requested separately by the file cards',
+  );
+  const counts = await toolbar
+    .locator('.explorer-request-count')
+    .getAttribute('title');
+  assert.match(counts, /115 接口请求 1 · 封面下载请求 0 · 本地封面命中 3/);
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   assert.equal(await host.count(), 1);
   assert.equal(await app.getAttribute('data-theme'), 'dark');
@@ -441,6 +563,18 @@ try {
   );
   await grid.waitFor();
   assert.equal(await host.count(), 1);
+  await page.goto('https://115.com/storage/allfiles?cid=429');
+  await toolbar
+    .locator('.explorer-request-count[title*="封面下载请求 1"]')
+    .waitFor();
+  await setTimeout(550);
+  assert.deepEqual(
+    await restarted.evaluate(() =>
+      globalThis.coverFixtureRequests.map((entry) => entry.path),
+    ),
+    ['/' + '4'.repeat(32)],
+    'a rate-limited CDN response stops the remaining downloads',
+  );
   console.log(
     'PASS: 115 App Mode, CDP, MV3 reload, SolidJS and UnoCSS, iframe scope, SPA disposal',
   );

@@ -1,8 +1,9 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
-import { getCoverUrl, type FileItem } from '../lib/model';
+import type { FileItem } from '../lib/model';
 
 export default function Fullscreen(props: {
   files: FileItem[];
+  coverFor: (file: FileItem) => string | undefined;
   onToggle: (value: boolean) => void;
   keyboardDisabled: boolean;
 }) {
@@ -94,18 +95,18 @@ export default function Fullscreen(props: {
             gap: '3px',
           }}
         >
-          <For
-            each={props.files.filter(
-              (file) => file.iv === 1 && Boolean(getCoverUrl(file)),
-            )}
-          >
+          <For each={props.files.filter((file) => file.iv === 1)}>
             {(file) => (
-              <img
-                src={getCoverUrl(file)}
-                alt={file.n}
-                loading="lazy"
-                style="width:100%;aspect-ratio:16/9;object-fit:cover"
-              />
+              <Show when={props.coverFor(file)} keyed>
+                {(image) => (
+                  <img
+                    src={image}
+                    alt={file.n}
+                    loading="lazy"
+                    style="width:100%;aspect-ratio:16/9;object-fit:cover"
+                  />
+                )}
+              </Show>
             )}
           </For>
         </div>

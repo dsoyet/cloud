@@ -4,6 +4,7 @@ import FileCard from './FileCard';
 
 export default function Grid(props: {
   files: FileItem[];
+  coverFor: (file: FileItem) => string | undefined;
   cols: number;
   onFolderClick: (cid: string) => void;
   onPageChange: (offset: number) => void;
@@ -30,6 +31,7 @@ export default function Grid(props: {
           {(file) => (
             <FileCard
               file={file}
+              image={props.coverFor(file)}
               onFolderClick={props.onFolderClick}
               onPlay={props.onPlay}
             />

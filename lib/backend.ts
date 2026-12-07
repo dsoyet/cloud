@@ -1,11 +1,11 @@
-import { API, CDN, directoryUrl, id, PAGE_SIZE, parsePage } from './model.ts';
+import { API, directoryUrl, id, PAGE_SIZE, parsePage } from './model.ts';
 
 export type Command =
   | { type: 'explorer:video'; pickcode: string }
   | { type: 'explorer:subtitle'; pickcode: string }
   | { type: 'explorer:list'; cid: string; offset: number; limit: number }
   | { type: 'explorer:covers'; cid: string; offset: number }
-  | { type: 'explorer:image'; url: string };
+  | { type: 'explorer:image'; fid: string; url: string; load: boolean };
 
 export const pause = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -24,6 +24,39 @@ export async function list(
   });
   if (!response.ok) throw new Error('115 目录服务未响应。');
   return parsePage(await response.json());
+}
+
+let directoryQueue = Promise.resolve();
+let nextDirectoryRead = 0;
+let directoryBlockedUntil = 0;
+
+export function queuedList(
+  cid: string,
+  offset: number,
+  limit: number,
+  request: typeof fetch,
+) {
+  const result = directoryQueue.then(async () => {
+    if (Date.now() < directoryBlockedUntil)
+      throw new Error('115 目录请求受限，请稍后重试。');
+    const wait = nextDirectoryRead - Date.now();
+    if (wait > 0) await pause(wait);
+    nextDirectoryRead = Date.now() + 300;
+    return list(cid, offset, limit, async (input, options) => {
+      const response = await request(input, options);
+      const retryAfter = response.status === 429 || response.status === 503;
+      if (retryAfter) {
+        directoryBlockedUntil = Date.now() + 60_000;
+        throw new Error('115 目录请求受限，请稍后重试。');
+      }
+      return response;
+    });
+  });
+  directoryQueue = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
 }
 
 export async function generate(
@@ -64,79 +97,4 @@ export async function generate(
   }
   if (generated) await wait(2500);
   return { generated, failed };
-}
-
-const pendingImages = new Map<string, Promise<string | null>>();
-const MAX_THUMBNAIL = 512 * 1024;
-
-async function readThumbnail(url: string): Promise<string | null> {
-  const parsed = new URL(url);
-  if (
-    parsed.origin !== CDN ||
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    !/^\/(thumb|cover)\//.test(parsed.pathname)
-  )
-    return null;
-  const cache = await caches.open('explorer-thumbnails-v1');
-  let response = await cache.match(url);
-  if (!response) {
-    const fresh = await fetch(url, {
-      credentials: 'omit',
-      redirect: 'error',
-      signal: AbortSignal.timeout(7000),
-    });
-    if (
-      !fresh.ok ||
-      Number(fresh.headers.get('content-length')) > MAX_THUMBNAIL
-    )
-      return null;
-    const type =
-      fresh.headers.get('content-type')?.split(';', 1)[0]?.toLowerCase() ?? '';
-    if (!/^image\/(jpeg|png|webp|avif|gif)$/.test(type) || !fresh.body)
-      return null;
-    const reader = fresh.body.getReader();
-    const chunks: ArrayBuffer[] = [];
-    let size = 0;
-    try {
-      while (true) {
-        const result = await reader.read();
-        if (result.done) break;
-        size += result.value.length;
-        if (size > MAX_THUMBNAIL) {
-          await reader.cancel();
-          return null;
-        }
-        chunks.push(result.value.slice().buffer);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    if (!size) return null;
-    response = new Response(new Blob(chunks, { type }), {
-      headers: { 'Content-Type': type },
-    });
-    const keys = await cache.keys();
-    for (const key of keys.slice(0, Math.max(0, keys.length - 95)))
-      await cache.delete(key);
-    await cache.put(url, response.clone()).catch(() => {});
-  }
-  const type = response.headers.get('content-type');
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 4096)
-    text += String.fromCharCode(...bytes.subarray(i, i + 4096));
-  return 'data:' + type + ';base64,' + btoa(text);
-}
-
-export function thumbnail(url: string) {
-  const running = pendingImages.get(url);
-  if (running) return running;
-  if (pendingImages.size >= 2) return Promise.resolve(null);
-  const next = readThumbnail(url)
-    .catch(() => null)
-    .finally(() => pendingImages.delete(url));
-  pendingImages.set(url, next);
-  return next;
 }

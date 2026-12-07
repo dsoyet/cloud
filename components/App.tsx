@@ -7,7 +7,8 @@ import {
   type Accessor,
 } from 'solid-js';
 import { storage } from 'wxt/utils/storage';
-import { fetchFiles, genCovers, reqCount } from '../lib/api';
+import { fetchFiles, genCovers, requestStats } from '../lib/api';
+import { createCoverSources } from '../lib/cover-sources';
 import {
   nativeFolder,
   normalizeColumns,
@@ -15,6 +16,7 @@ import {
   routeCid,
   visibleFiles,
   type FileItem,
+  type PageData,
 } from '../lib/model';
 import Breadcrumb from './Breadcrumb';
 import Grid from './Grid';
@@ -79,13 +81,21 @@ export default function App(props: { url: Accessor<string> }) {
     setPlayerUrl(undefined);
     setTrack(undefined);
   });
-  const [data, { refetch }] = createResource(
+  const [data, { refetch }] = createResource<
+    PageData,
+    { cid: string; offset: number },
+    boolean
+  >(
     () => initialized() && shown() && { cid: cid(), offset: offset() },
-    (key) => fetchFiles(key.cid, key.offset),
+    (key, info) =>
+      fetchFiles(key.cid, key.offset, undefined, info.refetching === true),
   );
   // Solid resources throw their error when read. The official UI remains available in either state.
   const page = () => (data.error ? undefined : data());
   const files = createMemo(() => visibleFiles(page()?.data ?? []));
+  const coverFor = createCoverSources(() =>
+    !shown() || data.loading ? [] : files(),
+  );
   const path = createMemo(() => {
     const folders = page()?.path ?? [];
     return folders[0]?.cid === '0' ? folders : [rootFolder, ...folders];
@@ -175,9 +185,10 @@ export default function App(props: { url: Accessor<string> }) {
             <div class="explorer-toolbar-actions">
               <span
                 class="explorer-request-count"
-                title="请求次数，刷新页面后归零"
+                title={`115 接口请求 ${requestStats().api} · 封面下载请求 ${requestStats().cover} · 本地封面命中 ${requestStats().hits}（本页）`}
               >
-                📡 {reqCount()}
+                📡 {requestStats().api + requestStats().cover} · 缓存{' '}
+                {requestStats().hits}
               </span>
               <div
                 class="explorer-density"
@@ -273,6 +284,7 @@ export default function App(props: { url: Accessor<string> }) {
               </Show>
               <Grid
                 files={files()}
+                coverFor={coverFor}
                 cols={cols()}
                 onFolderClick={navigate}
                 onPlay={play}
@@ -288,6 +300,7 @@ export default function App(props: { url: Accessor<string> }) {
         </div>
         <Fullscreen
           files={files()}
+          coverFor={coverFor}
           onToggle={setFullscreen}
           keyboardDisabled={Boolean(playerUrl() || track())}
         />

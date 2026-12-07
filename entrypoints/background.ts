@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
-import { generate, list, thumbnail } from '../lib/backend';
+import { generate, queuedList } from '../lib/backend';
+import { thumbnail } from '../lib/cover-cache';
 import { fileRoute } from '../lib/model';
 import { readSubtitle, readVideo } from '../lib/playback';
 
@@ -17,6 +18,11 @@ export default defineBackground(() => {
     )
       return;
     const msg = raw as Record<string, unknown>;
+    let network = 0;
+    const countedFetch: typeof fetch = (input, options) => {
+      network++;
+      return fetch(input, options);
+    };
     let operation: Promise<unknown>;
     try {
       if (
@@ -25,15 +31,15 @@ export default defineBackground(() => {
       ) {
         operation =
           msg.type === 'explorer:video'
-            ? readVideo(msg.pickcode)
-            : readSubtitle(msg.pickcode);
+            ? readVideo(msg.pickcode, countedFetch)
+            : readSubtitle(msg.pickcode, countedFetch);
       } else if (
         msg.type === 'explorer:list' &&
         typeof msg.cid === 'string' &&
         typeof msg.offset === 'number' &&
         typeof msg.limit === 'number'
       ) {
-        operation = list(msg.cid, msg.offset, msg.limit);
+        operation = queuedList(msg.cid, msg.offset, msg.limit, countedFetch);
       } else if (
         msg.type === 'explorer:covers' &&
         typeof msg.cid === 'string' &&
@@ -44,28 +50,30 @@ export default defineBackground(() => {
           return;
         }
         covering = true;
-        operation = generate(msg.cid, msg.offset).finally(() => {
+        operation = generate(msg.cid, msg.offset, countedFetch).finally(() => {
           covering = false;
         });
       } else if (
         msg.type === 'explorer:image' &&
+        typeof msg.fid === 'string' &&
         typeof msg.url === 'string' &&
-        msg.url.length < 2048
+        typeof msg.load === 'boolean'
       ) {
-        operation = thumbnail(msg.url);
+        operation = thumbnail(msg.fid, msg.url, msg.load, countedFetch);
       } else return;
     } catch {
       reply({ error: '无效的 Explorer 请求。' });
       return;
     }
     void operation.then(
-      (value) => reply({ value }),
+      (value) => reply({ value, network }),
       (error: unknown) => {
         reply({
           error:
             error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
               ? error.message
               : '无法连接 115，请检查登录状态或网络后重试。',
+          network,
         });
       },
     );

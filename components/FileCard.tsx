@@ -1,18 +1,14 @@
-import { createResource, createSignal } from 'solid-js';
-import { getCoverUrl, isFolder, type FileItem } from '../lib/model';
-import { cachedCover } from '../lib/api';
+import { Show } from 'solid-js';
+import { isFolder, type FileItem } from '../lib/model';
 
 export default function FileCard(props: {
   file: FileItem;
+  image?: string;
   onFolderClick: (cid: string) => void;
   onPlay: (file: FileItem) => void;
 }) {
   const f = props.file;
   const folder = isFolder(f);
-  const cdnUrl = getCoverUrl(f);
-  const [broken, fallback] = createSignal(false);
-  const [cached] = createResource(cdnUrl || false, cachedCover);
-  const coverSrc = () => (broken() ? cdnUrl : cached() || cdnUrl);
 
   const handleClick = () => {
     if (folder && f.cid) props.onFolderClick(f.cid);
@@ -28,19 +24,20 @@ export default function FileCard(props: {
     >
       {/* 缩略图 */}
       <div class="explorer-thumbnail">
-        {coverSrc() ? (
-          <img
-            src={coverSrc()}
-            alt={f.n}
-            style="width:100%;height:100%;object-fit:cover"
-            loading="lazy"
-            onError={() => fallback(true)}
-          />
-        ) : folder ? (
-          <div style="font-size:48px">📁</div>
-        ) : (
-          <div style="font-size:48px">🎬</div>
-        )}
+        <Show
+          when={props.image}
+          keyed
+          fallback={<div style="font-size:48px">{folder ? '📁' : '🎬'}</div>}
+        >
+          {(image) => (
+            <img
+              src={image}
+              alt={f.n}
+              style="width:100%;height:100%;object-fit:cover"
+              loading="lazy"
+            />
+          )}
+        </Show>
       </div>
       {/* 文件名 */}
       <div style="padding:4px 8px 6px">
