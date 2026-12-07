@@ -26,6 +26,7 @@ assert.deepEqual(manifest.host_permissions, [
   'https://cdnimg.115.com/*',
   'https://cdnuni.115.com/*',
   'https://cdnfhnfdfs.115.com/*',
+  'https://cdnfhnfile.115.com/*',
   'https://cdnfhnfile.115cdn.net/*',
 ]);
 assert.equal(manifest.content_scripts[0].world, 'ISOLATED');
@@ -132,7 +133,7 @@ try {
         globalThis.fetch = async (input, opts) => {
           const url = new URL(String(input));
           if (
-            url.origin === 'https://cdnfhnfile.115cdn.net' &&
+            url.origin === 'https://cdnfhnfile.115.com' &&
             url.pathname === '/fixture.srt'
           ) {
             return new Response('1\n00:00:00,000 --> 00:00:08,000\n字幕样本\n');
@@ -163,7 +164,7 @@ try {
             return Response.json({
               file_url:
                 url.searchParams.get('pickcode') === 'Sub123'
-                  ? 'https://cdnfhnfile.115cdn.net/fixture.srt'
+                  ? 'https://cdnfhnfile.115.com/fixture.srt'
                   : '',
             });
           }
@@ -263,6 +264,15 @@ try {
     context.serviceWorkers()[0] ??
     (await context.waitForEvent('serviceworker'));
   assert.equal(await stubLibrary(worker), 'Cloud115');
+  assert.equal(
+    await worker.evaluate(() =>
+      globalThis.chrome.permissions.contains({
+        origins: ['https://cdnfhnfile.115.com/*'],
+      }),
+    ),
+    true,
+    'the extension can download subtitles from the 115 file CDN',
+  );
   await page.goto('https://115.com/storage/allfiles?outer=1');
   const host = page.locator('cloud115-explorer');
   const grid = host.locator('[data-explorer-grid]');

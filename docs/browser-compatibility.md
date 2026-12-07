@@ -35,4 +35,6 @@
 
 0.1.9 字幕匹配跳过 ASS 文件，继续在当前目录、视频所在目录和同名子目录查找 SRT。App Mode 回归使用模拟 115 下载接口检查字幕显示和切换视频后的清除，单元测试覆盖同名子目录。
 
+0.1.10 在真实会话中观察到字幕下载接口返回 HTTP 200，文件请求发往 `cdnfhnfile.115.com`。旧清单仅授权同名的 `115cdn.net` 主机。新增对实际文件主机的授权，并在 App Mode 回归中检查授权和使用该主机的字幕下载链路。
+
 相关资料 [WXT 内容脚本与 Shadow Root](https://wxt.dev/guide/essentials/content-scripts.html)、[115 官方视频预览帮助](https://115.com/115115/T496631.html)。

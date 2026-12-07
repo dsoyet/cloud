@@ -13,6 +13,7 @@ export default defineConfig({
       'https://cdnimg.115.com/*',
       'https://cdnuni.115.com/*',
       'https://cdnfhnfdfs.115.com/*',
+      'https://cdnfhnfile.115.com/*',
       'https://cdnfhnfile.115cdn.net/*',
     ],
   },
