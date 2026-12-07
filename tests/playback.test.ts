@@ -96,7 +96,9 @@ test('finds a matching SRT inside the legacy same-name subdirectory and reads it
     '2',
     '2',
     async (cid) =>
-      cid === '2' ? page([folder]) : page([item('Clip.zh.srt', 'Sub123', 0)]),
+      cid === '2'
+        ? page([item('Clip.ass', 'Ass123', 0), folder])
+        : page([item('Clip.zh.srt', 'Sub123', 0)]),
     signal,
   );
   assert.equal(picked, 'Sub123');

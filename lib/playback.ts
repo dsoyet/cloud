@@ -231,7 +231,7 @@ export async function findSubtitle(
       if (!page?.data.length || signal.aborted) break;
       for (const f of page.data) {
         const fileName = f.n.toLowerCase();
-        if (f.pc && fileName.startsWith(base) && /\.(srt|ass)$/.test(fileName))
+        if (f.pc && fileName.startsWith(base) && fileName.endsWith('.srt'))
           return f.pc;
         if (isFolder(f) && fileName === base) folders.push(f.cid!);
       }

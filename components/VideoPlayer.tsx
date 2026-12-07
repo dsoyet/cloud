@@ -157,6 +157,14 @@ export default function VideoPlayer(props: {
     }
   }
 
+  function updateCaption() {
+    const time = video.currentTime;
+    setCaption(
+      captions.find((entry) => time >= entry.start && time <= entry.end)
+        ?.text ?? '',
+    );
+  }
+
   async function loadSubtitles(info: VideoInfo, item: PlaylistItem) {
     const previous = subtitleRequest;
     previous?.abort();
@@ -174,7 +182,10 @@ export default function VideoPlayer(props: {
       );
       if (!code || request.signal.aborted) return;
       const text = await fetchSubtitle(code);
-      if (!request.signal.aborted && text) captions = parseSRT(text);
+      if (!request.signal.aborted && text) {
+        captions = parseSRT(text);
+        updateCaption();
+      }
     } catch {
       /* Missing subtitles never interrupt video. */
     }
@@ -409,12 +420,10 @@ export default function VideoPlayer(props: {
           if (playingSource && !hls) void recover();
         }}
         onTimeUpdate={() => {
-          const time = video.currentTime;
-          setCaption(
-            captions.find((entry) => time >= entry.start && time <= entry.end)
-              ?.text ?? '',
+          updateCaption();
+          setProgress(
+            video.duration ? (video.currentTime / video.duration) * 100 : 0,
           );
-          setProgress(video.duration ? (time / video.duration) * 100 : 0);
         }}
       />
       <canvas

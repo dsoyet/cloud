@@ -131,6 +131,12 @@ try {
         globalThis.directoryFixtureRequests = [];
         globalThis.fetch = async (input, opts) => {
           const url = new URL(String(input));
+          if (
+            url.origin === 'https://cdnfhnfile.115cdn.net' &&
+            url.pathname === '/fixture.srt'
+          ) {
+            return new Response('1\n00:00:00,000 --> 00:00:08,000\n字幕样本\n');
+          }
           if (url.origin === 'https://cdnimg.115.com') {
             globalThis.coverFixtureRequests.push({
               path: url.pathname,
@@ -153,6 +159,14 @@ try {
             return original(input, opts);
           if (url.pathname === '/files/cover')
             return Response.json({ state: true });
+          if (url.pathname === '/files/download') {
+            return Response.json({
+              file_url:
+                url.searchParams.get('pickcode') === 'Sub123'
+                  ? 'https://cdnfhnfile.115cdn.net/fixture.srt'
+                  : '',
+            });
+          }
           if (url.pathname === '/files/video') {
             const code = url.searchParams.get('pickcode');
             globalThis.playerFixtureRequests.push(code);
@@ -208,6 +222,8 @@ try {
               : cid === '2'
                 ? [
                     clip,
+                    { n: '测试视频.ass', fid: '31', pc: 'Ass123' },
+                    { n: '测试视频.zh.srt', fid: '32', pc: 'Sub123' },
                     {
                       ...clip,
                       fid: '21',
@@ -440,6 +456,8 @@ try {
   );
   assert.equal(automatic.muted, false, 'playback starts unmuted');
   assert.ok(automatic.audioBytes > 0, 'playback decodes the audio track');
+  const caption = legacy.locator('.legacy-player-caption');
+  await caption.filter({ hasText: '字幕样本' }).waitFor();
   async function assertRenderedVideo() {
     // Decoding can succeed while the Babylon canvas stays black. Inspect its rendered pixels.
     let pixel = [0, 0, 0];
@@ -483,6 +501,7 @@ try {
   await assertRenderedVideo();
   await canvas.press('ArrowDown');
   await legacy.getByRole('status').filter({ hasText: '2/3' }).waitFor();
+  await caption.waitFor({ state: 'detached' });
   await canvas.press('q');
   await legacy.waitFor({ state: 'detached' });
   await videoCard.waitFor();
