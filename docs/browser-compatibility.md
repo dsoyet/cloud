@@ -23,6 +23,8 @@
 
 旧播放器以 `2b01bb4` 后的当前工作树为基准。保留视角 `1.465`、相机位置、半球和 2D 平面尺寸、SBS 宽高比阈值、HLS 2 秒缓冲、旧重试参数及长按每 150 毫秒跳转 60 秒。HLS.js 与 Babylon.js 固定版本并本地打包。扩展使用现有登录会话请求旧 GET 接口，关闭播放器时清理 WebGL、HLS 和键盘监听。
 
+0.1.3 显式注册 Babylon 的动态纹理和视频纹理 WebGL 模块。已用 115 的真实 HLS 视频确认画面输出，自动化分别检查 2D、SBS 的画布像素，覆盖已解码但仍黑屏的回归。
+
 实测的备用官方播放文档返回 HTTP 200 和 `X-Frame-Options: SAMEORIGIN`，允许在同源文件页用标准 iframe 嵌入。实际 VR 头显及真实账号里的配套字幕文件未验证。字幕自动匹配和 SRT 解析通过合成数据测试。
 
 相关资料 [WXT 内容脚本与 Shadow Root](https://wxt.dev/guide/essentials/content-scripts.html)、[115 官方视频预览帮助](https://115.com/115115/T496631.html)。

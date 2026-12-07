@@ -249,12 +249,46 @@ try {
   await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
   const media = legacy.locator('video');
   assert.equal(await media.evaluate((el) => el.videoWidth), 160);
+  async function assertRenderedVideo() {
+    // Decoding can succeed while the Babylon canvas stays black. Inspect its rendered pixels.
+    let pixel = [0, 0, 0];
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const screenshot = await canvas.screenshot();
+      pixel = await page.evaluate(async (data) => {
+        const frame = new Image();
+        frame.src = 'data:image/png;base64,' + data;
+        await frame.decode();
+        const probe = document.createElement('canvas');
+        probe.width = probe.height = 1;
+        const context = probe.getContext('2d');
+        context.drawImage(
+          frame,
+          Math.floor(frame.width / 2),
+          Math.floor(frame.height / 2),
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+        );
+        return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      }, screenshot.toString('base64'));
+      if (pixel[2] > 35 && pixel[2] > pixel[0]) return;
+      await setTimeout(100);
+    }
+    assert.fail(
+      'Expected the blue video frame on the canvas, got RGB ' + pixel.join(','),
+    );
+  }
+  await assertRenderedVideo();
   assert.equal(await media.evaluate((el) => el.muted), true);
   assert.equal(await media.evaluate((el) => el.loop), false);
   await canvas.press('m');
   assert.equal(await media.evaluate((el) => el.muted), false);
   await canvas.press('v');
   assert.equal(await canvas.getAttribute('data-mode'), 'sbs');
+  await assertRenderedVideo();
   await canvas.press('ArrowDown');
   await legacy.getByRole('status').filter({ hasText: '2/3' }).waitFor();
   await canvas.press('q');
@@ -318,8 +352,9 @@ try {
   await host.getByRole('button', { name: '115 官方界面' }).click();
   await page.waitForURL(/cid=2/);
   await host.getByRole('button', { name: '打开 Explorer' }).waitFor();
-  await page.locator('#upload').click({ force: true });
-  assert.equal(await page.locator('#upload').getAttribute('data-clicked'), '1');
+  await page.bringToFront();
+  await page.locator('#upload').click();
+  await page.locator('#upload[data-clicked="1"]').waitFor();
   await host.getByRole('button', { name: '打开 Explorer' }).click();
   await grid.waitFor();
 

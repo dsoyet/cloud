@@ -1,4 +1,7 @@
 import { Engine } from '@babylonjs/core/Engines/engine';
+// Babylon's modular WebGL engine registers these separately from VideoTexture.
+import '@babylonjs/core/Engines/Extensions/engine.dynamicTexture';
+import '@babylonjs/core/Engines/Extensions/engine.videoTexture';
 import { Scene } from '@babylonjs/core/scene';
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
 import { Color4 } from '@babylonjs/core/Maths/math.color';
