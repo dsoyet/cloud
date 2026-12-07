@@ -241,8 +241,18 @@ try {
   assert.equal(await grid.locator('button').count(), 1);
   await host.getByRole('button', { name: /上一页/ }).click();
   await grid.getByRole('button', { name: '样本目录' }).waitFor();
-  await host.getByRole('button', { name: '目录树', exact: true }).click();
+  const rootFolder = toolbar.getByRole('button', {
+    name: '根目录',
+    exact: true,
+  });
+  assert.equal(
+    await toolbar.getByRole('button', { name: '目录树', exact: true }).count(),
+    0,
+  );
+  assert.equal(await rootFolder.getAttribute('aria-haspopup'), 'dialog');
+  await rootFolder.click();
   const tree = host.getByRole('dialog', { name: '目录树' });
+  assert.equal(await rootFolder.getAttribute('aria-expanded'), 'true');
   assert.equal(
     await tree.evaluate((el) => getComputedStyle(el).backgroundColor),
     'rgb(28, 35, 46)',
@@ -250,6 +260,10 @@ try {
   await tree.getByRole('button', { name: '📁 样本目录', exact: true }).click();
   const videoCard = grid.locator('button[title="测试视频"]');
   await videoCard.waitFor();
+  await rootFolder.click();
+  await tree.getByRole('button', { name: '关闭', exact: true }).click();
+  assert.equal(await rootFolder.getAttribute('aria-expanded'), 'false');
+  assert.equal(await videoCard.isVisible(), true);
   assert.equal(await grid.getByRole('button', { name: '样本目录' }).count(), 0);
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   await page.keyboard.press('f');

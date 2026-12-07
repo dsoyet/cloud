@@ -4,6 +4,7 @@ export default function Breadcrumb(props: {
   path: { name: string; cid: string }[];
   navigate: (cid: string) => void;
   onRootClick: () => void;
+  treeOpen: boolean;
 }) {
   return (
     <nav class="explorer-breadcrumb" aria-label="文件夹路径">
@@ -14,7 +15,9 @@ export default function Breadcrumb(props: {
               {index() > 0 && <span aria-hidden="true">/</span>}
               <button
                 type="button"
-                title={part.name}
+                title={index() === 0 ? '打开目录树' : part.name}
+                aria-haspopup={index() === 0 ? 'dialog' : undefined}
+                aria-expanded={index() === 0 ? props.treeOpen : undefined}
                 aria-current={
                   index() === props.path.length - 1 ? 'location' : undefined
                 }

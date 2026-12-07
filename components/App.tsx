@@ -26,6 +26,7 @@ import VideoPlayer from './VideoPlayer';
 const prefs = storage.defineItem('local:explorer-view', {
   fallback: { cid: '0', columns: 5 },
 });
+const rootFolder = { cid: '0', name: '根目录' };
 const darkTheme = storage.defineItem('local:explorer-dark-theme', {
   fallback: false,
 });
@@ -85,9 +86,10 @@ export default function App(props: { url: Accessor<string> }) {
   // Solid resources throw their error when read. The official UI remains available in either state.
   const page = () => (data.error ? undefined : data());
   const files = createMemo(() => visibleFiles(page()?.data ?? []));
-  const path = createMemo(() =>
-    page()?.path.length ? page()!.path : [{ cid: '0', name: '根目录' }],
-  );
+  const path = createMemo(() => {
+    const folders = page()?.path ?? [];
+    return folders[0]?.cid === '0' ? folders : [rootFolder, ...folders];
+  });
 
   function save() {
     void prefs
@@ -168,6 +170,7 @@ export default function App(props: { url: Accessor<string> }) {
               path={path()}
               navigate={navigate}
               onRootClick={() => setTree(true)}
+              treeOpen={tree()}
             />
             <div class="explorer-toolbar-actions">
               <span
@@ -213,13 +216,6 @@ export default function App(props: { url: Accessor<string> }) {
               </div>
               <button type="button" class="explorer-action" onClick={official}>
                 115 官方界面
-              </button>
-              <button
-                type="button"
-                class="explorer-action"
-                onClick={() => setTree(true)}
-              >
-                目录树
               </button>
               <Show
                 when={files().some((file) => file.iv === 1 && file.ec === 0)}
