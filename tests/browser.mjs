@@ -180,6 +180,45 @@ try {
       .evaluate((el) => getComputedStyle(el).display),
     'flex',
   );
+  const toolbar = host.locator('.explorer-toolbar');
+  const app = host.locator('#explorer-root');
+  const toggleTheme = toolbar.getByRole('button', { name: '深色主题' });
+  const toolbarLayout = () =>
+    toolbar.evaluate((el) => {
+      const [path, actions] = el.children;
+      const center = (node) => {
+        const box = node.getBoundingClientRect();
+        return box.top + box.height / 2;
+      };
+      return {
+        sameRow: Math.abs(center(path) - center(actions)) < 2,
+        scrollable: el.scrollWidth > el.clientWidth,
+      };
+    });
+  assert.equal(await app.getAttribute('data-theme'), 'light');
+  assert.equal((await toolbarLayout()).sameRow, true);
+  await toggleTheme.click();
+  assert.equal(await toggleTheme.getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await app.evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(17, 21, 28)',
+  );
+  assert.equal(
+    await grid
+      .locator('button')
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(28, 35, 46)',
+  );
+  await appWindow.send('Emulation.setDeviceMetricsOverride', {
+    width: 360,
+    height: 700,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const narrow = await toolbarLayout();
+  assert.deepEqual(narrow, { sameRow: true, scrollable: true });
+  await appWindow.send('Emulation.clearDeviceMetricsOverride');
   await page
     .frameLocator('iframe[src="/storage/allfiles?cid=2"]')
     .locator('[data-explorer-grid]')
@@ -204,6 +243,10 @@ try {
   await grid.getByRole('button', { name: '样本目录' }).waitFor();
   await host.getByRole('button', { name: '目录树', exact: true }).click();
   const tree = host.getByRole('dialog', { name: '目录树' });
+  assert.equal(
+    await tree.evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(28, 35, 46)',
+  );
   await tree.getByRole('button', { name: '📁 样本目录', exact: true }).click();
   const videoCard = grid.locator('button[title="测试视频"]');
   await videoCard.waitFor();
@@ -372,6 +415,10 @@ try {
   await grid.waitFor();
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   assert.equal(await host.count(), 1);
+  assert.equal(await app.getAttribute('data-theme'), 'dark');
+  assert.equal(await toggleTheme.getAttribute('aria-pressed'), 'true');
+  await toggleTheme.click();
+  assert.equal(await app.getAttribute('data-theme'), 'light');
 
   await page.evaluate(() => history.pushState({}, '', '/storage/other'));
   await host.waitFor({ state: 'detached' });
@@ -384,7 +431,7 @@ try {
     'PASS: 115 App Mode, CDP, MV3 reload, SolidJS and UnoCSS, iframe scope, SPA disposal',
   );
   console.log(
-    'PASS: filtering, columns and storage, pagination, directory tree, fullscreen, legacy video, and embedded official fallback',
+    'PASS: single-row navigation, dark theme persistence, filtering, pagination, directory tree, fullscreen, legacy video, and embedded official fallback',
   );
 } finally {
   if (cdp) await cdp.send('Browser.close').catch(() => {});

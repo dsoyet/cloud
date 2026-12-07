@@ -37,21 +37,21 @@ export default function Grid(props: {
         </For>
       </div>
       {totalPages() > 1 && (
-        <div style="display:flex;justify-content:center;align-items:center;gap:8px;padding:16px 0">
+        <div class="explorer-pagination">
           <button
             disabled={currentPage() <= 1}
             onClick={() => props.onPageChange((currentPage() - 2) * PAGE_SIZE)}
-            style="border:1px solid #ddd;border-radius:4px;padding:4px 12px;cursor:pointer;background:#fff"
+            class="explorer-action"
           >
             ← 上一页
           </button>
-          <span style="font-size:12px;color:#666">
+          <span>
             {currentPage()} / {totalPages()}（共{props.total}个）
           </span>
           <button
             disabled={currentPage() >= totalPages()}
             onClick={() => props.onPageChange(currentPage() * PAGE_SIZE)}
-            style="border:1px solid #ddd;border-radius:4px;padding:4px 12px;cursor:pointer;background:#fff"
+            class="explorer-action"
           >
             下一页 →
           </button>

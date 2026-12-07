@@ -7,7 +7,7 @@ import {
   type Accessor,
 } from 'solid-js';
 import { storage } from 'wxt/utils/storage';
-import { fetchFiles, genCovers } from '../lib/api';
+import { fetchFiles, genCovers, reqCount } from '../lib/api';
 import {
   nativeFolder,
   normalizeColumns,
@@ -26,6 +26,9 @@ import VideoPlayer from './VideoPlayer';
 const prefs = storage.defineItem('local:explorer-view', {
   fallback: { cid: '0', columns: 5 },
 });
+const darkTheme = storage.defineItem('local:explorer-dark-theme', {
+  fallback: false,
+});
 
 export default function App(props: { url: Accessor<string> }) {
   const [shown, setShown] = createSignal(
@@ -34,6 +37,8 @@ export default function App(props: { url: Accessor<string> }) {
   const [cid, setCid] = createSignal(routeCid(props.url()) ?? '0');
   const [offset, setOffset] = createSignal(0);
   const [cols, setCols] = createSignal(5);
+  const [dark, setDark] = createSignal(false);
+  let themeChanged = false;
   const [initialized, setInitialized] = createSignal(false);
   const [tree, setTree] = createSignal(false);
   const [fullscreen, setFullscreen] = createSignal(false);
@@ -46,6 +51,13 @@ export default function App(props: { url: Accessor<string> }) {
   const [making, setMaking] = createSignal(false);
   const [status, setStatus] = createSignal('');
   let nativeCid = routeCid(props.url()) ?? '0';
+
+  void darkTheme
+    .getValue()
+    .then((value) => {
+      if (!themeChanged) setDark(value === true);
+    })
+    .catch(() => {});
 
   void prefs
     .getValue()
@@ -88,6 +100,16 @@ export default function App(props: { url: Accessor<string> }) {
     setStatus('');
     save();
   }
+  function updateColumns(value: number) {
+    setCols(normalizeColumns(value));
+    save();
+  }
+  function toggleTheme() {
+    themeChanged = true;
+    const next = !dark();
+    setDark(next);
+    void darkTheme.setValue(next).catch(() => setStatus('无法保存主题设置。'));
+  }
   function official() {
     if (cid() !== nativeCid)
       location.assign(nativeFolder(cid()) + '#cloud115-official');
@@ -125,7 +147,11 @@ export default function App(props: { url: Accessor<string> }) {
     <Show
       when={shown()}
       fallback={
-        <button class="open-explorer" onClick={() => setShown(true)}>
+        <button
+          class="open-explorer explorer-theme"
+          data-theme={dark() ? 'dark' : 'light'}
+          onClick={() => setShown(true)}
+        >
           打开 Explorer
         </button>
       }
@@ -133,39 +159,92 @@ export default function App(props: { url: Accessor<string> }) {
       <section
         id="explorer-root"
         aria-label="Cloud115 Explorer"
-        class="flex flex-col"
+        class="explorer-theme flex flex-col"
+        data-theme={dark() ? 'dark' : 'light'}
       >
         <Show when={!fullscreen()}>
-          <Breadcrumb
-            path={path()}
-            navigate={navigate}
-            onRootClick={() => setTree(true)}
-            cols={cols()}
-            setCols={(n) => {
-              setCols(normalizeColumns(n));
-              save();
-            }}
-          />
-          <div class="explorer-controls">
-            <button class="explorer-action" onClick={official}>
-              115 官方界面
-            </button>
-            <button class="explorer-action" onClick={() => setTree(true)}>
-              目录树
-            </button>
-            <Show when={files().some((file) => file.iv === 1 && file.ec === 0)}>
-              <button
-                class="explorer-action"
-                disabled={making()}
-                onClick={() => void makeCovers()}
+          <header class="explorer-toolbar" aria-label="Explorer 导航栏">
+            <Breadcrumb
+              path={path()}
+              navigate={navigate}
+              onRootClick={() => setTree(true)}
+            />
+            <div class="explorer-toolbar-actions">
+              <span
+                class="explorer-request-count"
+                title="请求次数，刷新页面后归零"
               >
-                生成视频封面
+                📡 {reqCount()}
+              </span>
+              <div
+                class="explorer-density"
+                role="group"
+                aria-label="缩略图大小"
+              >
+                <button
+                  type="button"
+                  class="explorer-action"
+                  aria-label="减少列数"
+                  disabled={cols() <= 2}
+                  onClick={() => updateColumns(cols() - 1)}
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  aria-label="缩略图列数"
+                  min="2"
+                  max="10"
+                  value={cols()}
+                  onInput={(event) =>
+                    updateColumns(event.currentTarget.valueAsNumber)
+                  }
+                />
+                <button
+                  type="button"
+                  class="explorer-action"
+                  aria-label="增加列数"
+                  disabled={cols() >= 10}
+                  onClick={() => updateColumns(cols() + 1)}
+                >
+                  +
+                </button>
+                <span>{cols()}列</span>
+              </div>
+              <button type="button" class="explorer-action" onClick={official}>
+                115 官方界面
               </button>
-            </Show>
-            <span role="status" class="explorer-status">
-              {status()}
-            </span>
-          </div>
+              <button
+                type="button"
+                class="explorer-action"
+                onClick={() => setTree(true)}
+              >
+                目录树
+              </button>
+              <Show
+                when={files().some((file) => file.iv === 1 && file.ec === 0)}
+              >
+                <button
+                  type="button"
+                  class="explorer-action"
+                  disabled={making()}
+                  onClick={() => void makeCovers()}
+                >
+                  生成视频封面
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="explorer-action explorer-theme-toggle"
+                aria-label="深色主题"
+                aria-pressed={dark()}
+                title={dark() ? '切换浅色主题' : '切换深色主题'}
+                onClick={toggleTheme}
+              >
+                <span aria-hidden="true">{dark() ? '☀' : '☾'}</span>
+              </button>
+            </div>
+          </header>
         </Show>
         <div class="flex-1 overflow-auto p-4">
           <Show
@@ -207,6 +286,9 @@ export default function App(props: { url: Accessor<string> }) {
               />
             </Show>
           </Show>
+        </div>
+        <div role="status" class="explorer-status">
+          {status()}
         </div>
         <Fullscreen
           files={files()}

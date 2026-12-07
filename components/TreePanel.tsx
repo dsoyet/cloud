@@ -14,7 +14,7 @@ function TreeNodeView(props: {
   return (
     <div>
       <div
-        class="flex items-center gap-1 rounded px-2 py-1 hover:bg-blue-50"
+        class="explorer-tree-row flex items-center gap-1 rounded px-2 py-1"
         style={{
           'padding-left': 8 + props.depth * 16 + 'px',
           'font-size': '13px',
@@ -88,9 +88,9 @@ export default function TreePanel(props: {
           props.onClose();
         }
       }}
-      class="fixed left-4 top-20 z-1000 flex max-h-[calc(100vh-100px)] w-[280px] flex-col overflow-hidden rounded-lg bg-white shadow-lg"
+      class="explorer-tree fixed left-4 z-1000 flex w-[280px] flex-col overflow-hidden rounded-lg shadow-lg"
     >
-      <div class="flex items-center justify-between border-b border-solid border-gray-200 px-3 py-2">
+      <div class="explorer-tree-heading flex items-center justify-between px-3 py-2">
         <span>📂 目录</span>
         <button
           class="explorer-action"

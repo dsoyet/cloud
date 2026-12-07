@@ -25,16 +25,9 @@ export default function FileCard(props: {
       class="explorer-card"
       title={f.n}
       onClick={handleClick}
-      style={{
-        background: '#fff',
-        'border-radius': '8px',
-        overflow: 'hidden',
-        cursor: folder ? 'pointer' : 'default',
-        transition: 'box-shadow .15s',
-      }}
     >
       {/* 缩略图 */}
-      <div style="aspect-ratio:16/9;overflow:hidden;background:#e8eaed;display:flex;align-items:center;justify-content:center">
+      <div class="explorer-thumbnail">
         {coverSrc() ? (
           <img
             src={coverSrc()}
@@ -54,7 +47,6 @@ export default function FileCard(props: {
         <div
           style={{
             'font-size': '11px',
-            color: '#333',
             overflow: 'hidden',
             'text-overflow': 'ellipsis',
             'white-space': 'nowrap',
