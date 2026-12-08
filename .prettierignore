@@ -2,3 +2,4 @@
 .wxt
 node_modules
 pnpm-lock.yaml
+resource-gateway/target/

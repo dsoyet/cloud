@@ -1,5 +1,7 @@
 # Cloud115
 
+Phase 2.1 的本机资源网关、Rust SDK、CLI 与 Cloud115 Provider 配置见 [Personal Resource Gateway](resource-gateway/README.md)。
+
 在 Windows 上以 115 浏览器 App Mode 运行网盘。Explorer 视图提供缩略图、目录树、分页和全屏图库。使用「115 官方界面」可继续使用原生文件管理、上传、下载和播放入口。
 
 点击顶部路径中的「根目录」可以打开目录树。右侧的月亮按钮可开启深色主题，主题选择会在下次打开时保留。

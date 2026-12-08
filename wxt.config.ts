@@ -7,7 +7,7 @@ export default defineConfig({
   manifest: {
     name: 'Cloud115',
     minimum_chrome_version: '125',
-    permissions: ['storage'],
+    permissions: ['storage', 'alarms'],
     host_permissions: [
       'https://webapi.115.com/*',
       'https://cdnimg.115.com/*',

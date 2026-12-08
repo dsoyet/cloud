@@ -16,6 +16,7 @@ playwright-report/
 stats.html
 stats-*.json
 .wxt
+resource-gateway/target/
 web-ext.config.ts
 
 # Editor directories and files

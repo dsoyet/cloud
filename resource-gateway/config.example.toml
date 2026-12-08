@@ -1,0 +1,30 @@
+# Copy to your application config directory. Values name environment variables.
+bind = "127.0.0.1:18765"
+realm = "prg"
+
+[limits]
+connections = 32
+message_bytes = 262144
+concurrent_calls = 32
+queue = 64
+call_ms = 12000
+handshake_ms = 5000
+heartbeat_ms = 10000
+session_resources = 64
+
+[clients.cloud115_cs64]
+connect = true
+# Replace with the exact extension origin displayed by Cloud115 options.
+origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+secret_env = "PRG_CLOUD115_SECRET"
+provider_id = "cloud115.cs64"
+call = ["prg.system.ping", "prg.provider.register"]
+register = ["prg.provider.cloud115.cs64.ping", "prg.provider.cloud115.cs64.status", "prg.provider.cloud115.cs64.resource.list"]
+
+[clients.local_reader]
+connect = true
+native = true
+secret_env = "PRG_READER_SECRET"
+see = ["cloud115.cs64"]
+call = ["prg.system.ping", "prg.system.info", "prg.provider.list", "prg.provider.describe", "prg.provider.status", "prg.provider.cloud115.cs64.ping", "prg.provider.cloud115.cs64.status", "prg.provider.cloud115.cs64.resource.list"]
+subscribe = ["prg.event.provider.online", "prg.event.provider.offline", "prg.event.provider.updated"]

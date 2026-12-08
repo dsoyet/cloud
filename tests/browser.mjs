@@ -20,7 +20,7 @@ const manifest = JSON.parse(
   await readFile(join(extension, 'manifest.json'), 'utf8'),
 );
 assert.equal(manifest.manifest_version, 3);
-assert.deepEqual(manifest.permissions, ['storage']);
+assert.deepEqual(manifest.permissions, ['storage', 'alarms']);
 assert.deepEqual(manifest.host_permissions, [
   'https://webapi.115.com/*',
   'https://cdnimg.115.com/*',
@@ -78,6 +78,7 @@ try {
   assert.ok(page);
   const appWindow = await context.newCDPSession(page);
   assert.ok((await appWindow.send('Browser.getWindowForTarget')).windowId);
+  await page.goto('about:blank');
   let clipBuffer;
   let directCoverRequests = 0;
   const png = await page.evaluate(() => {
@@ -581,7 +582,21 @@ try {
   await page.waitForURL(/cid=2/);
   await host.getByRole('button', { name: '打开 Explorer' }).waitFor();
   await page.bringToFront();
-  await page.locator('#upload').click();
+  assert.equal(
+    await page.locator('#upload').evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      if (
+        document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        ) !== button
+      )
+        return false;
+      button.click();
+      return button.dataset.clicked === '1';
+    }),
+    true,
+  );
   await page.locator('#upload[data-clicked="1"]').waitFor();
   await host.getByRole('button', { name: '打开 Explorer' }).click();
   await grid.waitFor();

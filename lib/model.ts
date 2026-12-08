@@ -7,6 +7,8 @@ export interface FileItem {
   iv: number;
   ec: number;
   u?: string;
+  size?: number;
+  modifiedAt?: string;
 }
 
 export interface PathItem {
@@ -116,6 +118,9 @@ export function parsePage(value: unknown): PageData {
     const cid = id(f.cid);
     const name = typeof f.n === 'string' ? f.n : f.file_name;
     if (typeof name !== 'string' || (!fid && !cid)) return [];
+    const size = id(f.s ?? f.file_size);
+    const epoch = id(f.te ?? f.user_utime);
+    const seconds = epoch ? Number(epoch) : 0;
     return [
       {
         n: name,
@@ -131,6 +136,12 @@ export function parsePage(value: unknown): PageData {
               : undefined,
         u: typeof f.u === 'string' ? f.u : undefined,
         sha: typeof f.sha === 'string' ? f.sha : undefined,
+        ...(size && Number.isSafeInteger(Number(size))
+          ? { size: Number(size) }
+          : {}),
+        ...(seconds > 0 && seconds < 253402300800
+          ? { modifiedAt: new Date(seconds * 1000).toISOString() }
+          : {}),
       },
     ];
   });

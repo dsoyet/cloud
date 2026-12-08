@@ -7,6 +7,7 @@ import {
   type Accessor,
 } from 'solid-js';
 import { storage } from 'wxt/utils/storage';
+import { browser } from 'wxt/browser';
 import { fetchFiles, genCovers, requestStats } from '../lib/api';
 import { createCoverSources } from '../lib/cover-sources';
 import {
@@ -227,6 +228,17 @@ export default function App(props: { url: Accessor<string> }) {
               </div>
               <button type="button" class="explorer-action" onClick={official}>
                 115 官方界面
+              </button>
+              <button
+                type="button"
+                class="explorer-action"
+                onClick={() =>
+                  void browser.runtime
+                    .sendMessage({ type: 'prg:open-settings' })
+                    .catch(() => {})
+                }
+              >
+                PRG 设置
               </button>
               <Show
                 when={files().some((file) => file.iv === 1 && file.ec === 0)}

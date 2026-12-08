@@ -3,8 +3,10 @@ import { generate, queuedList } from '../lib/backend';
 import { thumbnail } from '../lib/cover-cache';
 import { fileRoute } from '../lib/model';
 import { readSubtitle, readVideo } from '../lib/playback';
+import { startPrg } from '../lib/prg/background';
 
 export default defineBackground(() => {
+  startPrg();
   let covering = false;
   browser.runtime.onMessage.addListener((raw: unknown, sender, reply) => {
     if (
@@ -18,6 +20,13 @@ export default defineBackground(() => {
     )
       return;
     const msg = raw as Record<string, unknown>;
+    if (msg.type === 'prg:open-settings') {
+      void browser.runtime.openOptionsPage().then(
+        () => reply(true),
+        () => reply(false),
+      );
+      return true;
+    }
     let network = 0;
     const countedFetch: typeof fetch = (input, options) => {
       network++;

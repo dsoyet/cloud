@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="manifest.open_in_tab" content="true" />
+    <title>Cloud115 · PRG 设置</title>
+  </head>
+  <body>
+    <main>
+      <h1>Cloud115 · PRG 设置</h1>
+      <form id="settings">
+        <label class="check"
+          ><input id="enabled" type="checkbox" /> 启用 PRG</label
+        >
+        <label>Gateway 地址<input id="endpoint" spellcheck="false" /></label>
+        <label>Realm<input id="realm" spellcheck="false" /></label>
+        <label>Provider 标识<input id="providerId" spellcheck="false" /></label>
+        <label>主机标识<input id="hostId" spellcheck="false" /></label>
+        <label>认证身份<input id="authId" spellcheck="false" /></label>
+        <label
+          >PRG 认证密钥<input
+            id="secret"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+        /></label>
+        <button type="submit">保存设置</button>
+      </form>
+      <p>扩展来源 <code id="origin"></code></p>
+      <p id="status" role="status"></p>
+      <p id="error" role="alert"></p>
+      <p id="feedback" role="status"></p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
