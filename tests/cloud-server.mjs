@@ -108,6 +108,8 @@ function provider(ident) {
   let next = 0;
   const pending = new Map();
   const methods = new Map();
+  const textMethods = ['text.write', 'text.read', 'text.update'];
+  let textContent = '';
   const send = (data) => socket.send(JSON.stringify(data));
   function exchange(code, uri, kwargs) {
     return new Promise((resolve) => {
@@ -149,6 +151,26 @@ function provider(ident) {
             },
           ],
         ]);
+      } else if (textMethods.includes(method)) {
+        const input = message[5];
+        if (method === 'text.write' && input.filename === 'exists.txt') {
+          send([8, 68, message[1], {}, 'prg.error.file_conflict']);
+          return;
+        }
+        if (method !== 'text.read') textContent = input.content_b64;
+        const file = {
+          file_id: '42',
+          filename: '验收.md',
+          size: Buffer.from(textContent, 'base64').length,
+        };
+        const reply =
+          method === 'text.read'
+            ? { ...file, content_b64: textContent }
+            : {
+                ...file,
+                result: method === 'text.write' ? 'created' : 'updated',
+              };
+        send([70, message[1], {}, [reply]]);
       } else {
         changes++;
         if (message[5].id === '2')
@@ -174,7 +196,8 @@ function provider(ident) {
     pause: () => exchange(48, 'prg.system.api.pause'),
     async ready() {
       await welcome;
-      for (const name of ['resource.list', 'file.move']) {
+      const capabilities = ['resource.list', 'file.move', ...textMethods];
+      for (const name of capabilities) {
         const message = await exchange(
           64,
           'prg.provider.' + ident + '.' + name,
@@ -192,7 +215,7 @@ function provider(ident) {
             host_id: 'test',
             version: '1',
             protocol_version: 1,
-            capabilities: ['resource.list', 'file.move'],
+            capabilities,
           })
         )[0],
         50,
@@ -239,7 +262,9 @@ try {
   });
   assert.equal(initialized.serverInfo.name, 'Cloud115');
   const tools = (await rpc('tools/list', {})).tools;
-  assert.equal(tools.length, 28);
+  assert.equal(tools.length, 31);
+  for (const name of ['write_text_file', 'read_text_file', 'update_text_file'])
+    assert.ok(tools.some((tool) => tool.name === name));
   assert.equal(
     tools.find((tool) => tool.name === 'delete_files').annotations.readOnlyHint,
     false,
@@ -259,6 +284,61 @@ try {
     provider_id: 'cloud115.fixture',
   });
   assert.equal(directory.structuredContent.items[0].name, 'Sample');
+  const sample = '\ufeff中文\r\nEnglish\n';
+  const providerArgs = { provider_id: 'cloud115.fixture' };
+  assert.equal(
+    (
+      await call('write_text_file', {
+        ...providerArgs,
+        filename: '验收.md',
+        content: sample,
+      })
+    ).structuredContent.result,
+    'created',
+  );
+  assert.equal(
+    (
+      await call('read_text_file', {
+        ...providerArgs,
+        file_id: '42',
+      })
+    ).structuredContent.content,
+    sample,
+  );
+  const max = 1024 * 1024;
+  const escaped = '\u0000'.repeat(max);
+  assert.equal(
+    (
+      await call('update_text_file', {
+        ...providerArgs,
+        file_id: '42',
+        content: escaped,
+      })
+    ).structuredContent.size,
+    max,
+  );
+  const readBack = (
+    await call('read_text_file', {
+      ...providerArgs,
+      file_id: '42',
+    })
+  ).structuredContent.content;
+  assert.ok(readBack === escaped);
+  for (const [filename, content, code] of [
+    ['exists.txt', sample, 'file_conflict'],
+    ['too-large.txt', 'a'.repeat(max + 1), 'text_too_large'],
+  ]) {
+    const response = await mcp('tools/call', {
+      name: 'write_text_file',
+      arguments: {
+        ...providerArgs,
+        filename,
+        content,
+      },
+    });
+    const body = await response.json();
+    assert.ok(JSON.stringify(body).includes(code), code);
+  }
   const partial = await call('move_files', {
     provider_id: 'cloud115.fixture',
     ids: ['1', '2', '3', '4'],

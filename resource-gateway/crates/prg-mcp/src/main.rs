@@ -17,6 +17,9 @@ use tokio::{net::TcpListener, sync::watch};
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing_subscriber::{Layer, filter::Targets, prelude::*};
 
+// JSON can use six bytes per UTF-8 byte for escaped control characters.
+const MCP_BODY_BYTES: usize = 6 * 1024 * 1024 + 4096;
+
 fn setting(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.into())
 }
@@ -57,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = StreamableHttpServerConfig::default();
     config.legacy_session_mode = false;
     config.json_response = true;
+    config.max_request_body_bytes = MCP_BODY_BYTES;
     let handler: StreamableHttpService<PrgMcp, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(PrgMcp::new(gateway.clone())),
         Arc::new(LocalSessionManager::default()),
@@ -64,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mcp = Router::new()
         .route_service("/mcp", handler)
-        .layer(RequestBodyLimitLayer::new(64 * 1024))
+        .layer(RequestBodyLimitLayer::new(MCP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(oauth, oauth::authorize));
     let web = Router::new()
         .route("/healthz", get(|| async { Json(json!({"ok":true})) }))

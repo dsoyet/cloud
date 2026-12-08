@@ -191,7 +191,7 @@ async fn test_scenario(bind: SocketAddr) {
         .await;
     let found = mcp.request("tools/list", json!({})).await;
     let tools = found["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 31);
     assert_eq!(
         tools
             .iter()

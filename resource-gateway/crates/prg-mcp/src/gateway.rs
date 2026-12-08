@@ -23,7 +23,20 @@ impl Failure {
             },
             "prg.error.outcome_unknown" => Self {
                 code: "outcome_unknown",
-                message: "The browser disconnected after dispatch. Check whether the change occurred before retrying.",
+                message: "The change could not be confirmed. Check the directory and any Cloud115 backup or staged file before retrying.",
+            },
+            "prg.error.text_too_large" => TEXT_TOO_LARGE,
+            "prg.error.file_conflict" => Self {
+                code: "file_conflict",
+                message: "The directory contains the same filename, or the original changed while the operation was running.",
+            },
+            "prg.error.invalid_utf8" => Self {
+                code: "invalid_utf8",
+                message: "The file does not contain valid UTF-8 text.",
+            },
+            "prg.error.directory_scan_limit" => Self {
+                code: "directory_scan_limit",
+                message: "Cloud115 could not check the entire directory for name conflicts. Use a smaller directory.",
             },
             "prg.error.not_authenticated" => Self {
                 code: "not_authenticated",
@@ -89,6 +102,10 @@ pub const BAD_RESPONSE: Failure = Failure {
 pub const TOO_LARGE: Failure = Failure {
     code: "response_too_large",
     message: "The result exceeds the response budget. Request a smaller page.",
+};
+pub const TEXT_TOO_LARGE: Failure = Failure {
+    code: "text_too_large",
+    message: "A text file must be at most 1 MiB (1,048,576 UTF-8 bytes).",
 };
 
 pub fn invalid(message: &'static str) -> Failure {

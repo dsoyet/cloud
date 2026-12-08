@@ -56,7 +56,7 @@ impl Default for ClientConfig {
             endpoint: "ws://127.0.0.1:18765/ws".into(),
             realm: "prg".into(),
             timeout: Duration::from_secs(15),
-            message_bytes: 256 * 1024,
+            message_bytes: crate::config::MAX_MESSAGE_BYTES,
             queue: 64,
         }
     }
@@ -99,7 +99,7 @@ enum Command {
 impl Client {
     pub async fn connect(config: ClientConfig) -> Result<Self, RpcError> {
         if !(2..=256).contains(&config.queue)
-            || !(1024..=1_048_576).contains(&config.message_bytes)
+            || !(1024..=crate::config::MAX_MESSAGE_BYTES).contains(&config.message_bytes)
             || !protocol::valid_uri(&config.realm)
             || !valid_endpoint(&config.endpoint)
             || config.timeout.is_zero()

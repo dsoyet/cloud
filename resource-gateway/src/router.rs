@@ -376,7 +376,7 @@ impl State {
                     caller: owner,
                     request,
                     callee,
-                    deadline: Instant::now() + Duration::from_millis(self.config.limits.call_ms),
+                    deadline: Instant::now() + Duration::from_millis(call_ms(&self.config, uri)),
                     mutation,
                 },
             );
@@ -613,7 +613,20 @@ fn is_drive_mutation(uri: &str) -> bool {
             | ("label", "set")
             | ("offline", "add" | "remove")
             | ("share", "create" | "cancel")
+            | ("text", "write" | "update")
     )
+}
+
+fn call_ms(config: &Config, uri: &str) -> u64 {
+    if uri.starts_with("prg.provider.")
+        && uri.rsplit_once('.').is_some_and(|(base, action)| {
+            base.ends_with(".text") && matches!(action, "write" | "read" | "update")
+        })
+    {
+        crate::config::TEXT_CALL_MS
+    } else {
+        config.limits.call_ms
+    }
 }
 
 pub struct Gateway {
@@ -652,7 +665,7 @@ impl Gateway {
             gateway: self,
             session,
         };
-        let deadline = Duration::from_millis(self.config.limits.call_ms + 200);
+        let deadline = Duration::from_millis(call_ms(&self.config, uri) + 200);
         let reply = time::timeout(deadline, messages.recv())
             .await
             .map_err(|_| RpcError::new(TIMEOUT))?

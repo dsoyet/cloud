@@ -2,6 +2,9 @@ use crate::protocol::valid_uri;
 use serde::Deserialize;
 use std::{net::SocketAddr, path::PathBuf};
 
+pub const MAX_MESSAGE_BYTES: usize = 1536 * 1024;
+pub const TEXT_CALL_MS: u64 = 40_000;
+
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -19,7 +22,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 32,
-            message_bytes: 256 * 1024,
+            message_bytes: MAX_MESSAGE_BYTES,
             concurrent_calls: 32,
             queue: 64,
             call_ms: 12_000,
@@ -69,7 +72,7 @@ impl Config {
         let l = &self.limits;
         if !valid_uri(&self.realm)
             || !(1..=1024).contains(&l.connections)
-            || !(1024..=1_048_576).contains(&l.message_bytes)
+            || !(1024..=MAX_MESSAGE_BYTES).contains(&l.message_bytes)
             || !(1..=1024).contains(&l.concurrent_calls)
             || !(2..=256).contains(&l.queue)
             || !(250..=120_000).contains(&l.call_ms)
