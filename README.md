@@ -2,13 +2,10 @@
 
 ## 115 网盘接入 ChatGPT
 
-1. 双击 `resource-gateway/target/release/prg-server.exe`。
-2. 打开 115 浏览器，在 Cloud115 的「PRG 设置」勾选启用并保存。地址与 Provider ID 可使用默认值。
-3. 使用已有的 OpenAI Secure MCP Tunnel。它会启动 `prg-mcp.exe`，随后即可在网页版 ChatGPT 调用已连接应用的只读工具。
+1. 在 CS64 连上现有 WireGuard，打开已登录的 115 浏览器并加载 Cloud115 0.4。扩展默认连接 `ws://192.168.64.1:18765/ws`。
+2. 在 ChatGPT 中连接 `https://sha.dsoleaf.top/mcp/cloud`，用现有 Authelia 账号授权。连接后先调用 `list_providers`，再用其返回的 Provider ID 查询和管理文件。
 
-首次从源码构建、配置已有 Tunnel 或使用 CLI，见 [Personal Resource Gateway](resource-gateway/README.md)。
-
-PRG 是单用户、本机运行的实验性软件，不具备多用户安全隔离能力。在开放局域网或公网访问前，需要重新评估认证与授权设计。
+生产侧只有一个 `cloud-server` 进程，同时处理 MCP 和 PRG。115 的登录状态由本机浏览器持有。部署、工具和 Edge 磁力链接接入见 [服务文档](resource-gateway/README.md)。
 
 ## Explorer 界面
 
@@ -16,7 +13,7 @@ PRG 是单用户、本机运行的实验性软件，不具备多用户安全隔�
 
 点击顶部路径中的「根目录」可以打开目录树。右侧的月亮按钮可开启深色主题，主题选择会在下次打开时保留。
 
-封面优先从本地按文件读取，缺失的封面按至少 400 毫秒的间隔逐张下载。将鼠标移到顶部计数上可分别查看 115 接口请求、封面下载请求和本地封面命中。
+封面优先按文件 ID 从本地读取，115 更换封面地址时仍可复用。同一个浏览器 Profile 里旧 Explorer UserScript 的封面也可直接读取。缺失的封面按至少 400 毫秒的间隔逐张下载。将鼠标移到顶部计数上可分别查看 115 接口请求、封面下载请求和本地封面命中。
 
 在 Explorer 中点击视频会在当前页打开旧 Explorer 播放器，关闭后回到原目录和分页。播放不可用时可在当前页切换至 115 官方播放器。
 
@@ -34,7 +31,7 @@ pnpm inspect --port 9335
 
 Setup 复用符合版本要求的内置 Node.js 和 pnpm。Dev 检测已安装的 115，使用本地开发 Profile，并自动加载 WXT 开发产物。第一次使用时在 App Mode 窗口人工登录。若 115 启动后停在首页，点击「存储」进入网盘文件页。可以用 `-BrowserPath` 指定浏览器，`-Port` 指定本地 CDP 端口。
 
-WXT 自动监听源文件变化。开发中的完整扩展重载可用 Alt+R，或在浏览器扩展页点击「重新加载」。诊断默认记录结构、状态和控制台级别计数。需要图片时可显式传入 `pnpm inspect --screenshot`，截图保存在 Windows 本地应用缓存，可能包含可见文件信息。
+WXT 自动监听源文件变化。开发服务使用本机 3000 端口。如果已有开发会话，在原终端按 Ctrl+C 结束后再启动。开发中的完整扩展重载可用 Alt+R，或在浏览器扩展页点击「重新加载」。诊断默认记录结构、状态和控制台级别计数。需要图片时可显式传入 `pnpm inspect --screenshot`，截图保存在 Windows 本地应用缓存，可能包含可见文件信息。
 
 ```powershell
 pnpm typecheck

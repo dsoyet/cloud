@@ -1,36 +1,38 @@
-# Personal Resource Gateway
+# Cloud115 服务端
 
-1. 双击 `target/release/prg-server.exe`。
-2. 在 115 浏览器打开 Cloud115 的「PRG 设置」，启用 PRG 并保存。默认地址为 `ws://127.0.0.1:18765/ws`，默认 Provider ID 为 `cloud115.cs64`。
-3. 使用已有的 OpenAI Secure MCP Tunnel，在网页版 ChatGPT 调用该应用的只读工具。Tunnel 负责启动 `prg-mcp.exe`。首次接上已有 Profile 时，将它的 stdio 命令指向发布版 MCP 程序。
+阿里云 NixOS 运行一个 `cloud.service`。唯一生产二进制为 `cloud-server`，HTTP MCP 直接调用同一进程内的 PRG Router。目录和文件的业务请求在已连接的 115 浏览器中完成。
 
-PRG 是单用户、本机运行的实验性软件，不具备多用户安全隔离能力。在开放局域网或公网访问前，需要重新评估认证与授权设计。
+| 入口            | 地址                                         |
+| --------------- | -------------------------------------------- |
+| ChatGPT MCP     | `https://sha.dsoleaf.top/mcp/cloud`          |
+| CS64 浏览器 PRG | `ws://192.168.64.1:18765/ws`，使用 WireGuard |
+| 本机服务健康    | `http://127.0.0.1:18868/healthz`             |
 
-## 构建和查询
+安装 Cloud115 0.4 后会自动连接。选项页可查看状态、改地址或停用。已有 Profile 从原默认本机地址迁移到 WireGuard 地址，保留已分配的 Provider ID。多个浏览器 Profile 使用不同的 Provider ID，从 `list_providers` 确认目标。
 
-从本目录运行以下命令。Gateway 默认使用 `127.0.0.1:18765`，Windows 发布版生成在 `target/release`。
+Edge 可解压加载项目中的 `edge` 目录。连接同一个 WireGuard 后，右键磁力链接并选择「发送磁力链接到 115 网盘」，在扩展按钮查看结果。有多于一个支持提交任务的 Provider 时，Edge 会提示先选定运行的 115 浏览器。提交结果不明时，检查 115 已有离线任务再重试。
 
-```powershell
-cargo build --workspace --release --locked
-.\target\release\prg-server.exe
+## 构建和运维
+
+```sh
+cd resource-gateway
+cargo test --workspace --locked
+cargo build --release --locked -p prg-mcp --bin cloud-server
 ```
 
-Gateway 启动后，可在另一个窗口检查状态或分页读取浏览器已登录会话中的 115 目录。
+在项目根目录执行 `pnpm test:server`，使用自签名的测试 JWT 和模拟 Provider 验证 HTTP 认证和内部调用。发布时按固定提交在部署仓库更新 `cloud.nix`，先构建 `nixosConfigurations.aliyun.config.system.build.toplevel`，再确认 `dry-activate` 的服务差异和回滚代次。
 
-```powershell
-.\target\release\prg-cli.exe ping
-.\target\release\prg-cli.exe info
-.\target\release\prg-cli.exe provider list
-.\target\release\prg-cli.exe call prg.provider.cloud115.cs64.resource.list --kwargs '{ "limit": 10 }'
-.\target\release\prg-cli.exe subscribe prg.event.provider.online
-```
+| 环境变量          | 默认或生产设置                                       |
+| ----------------- | ---------------------------------------------------- |
+| `CLOUD_HTTP_BIND` | `127.0.0.1:18868`，由 Caddy 转发                     |
+| `CLOUD_PRG_BIND`  | 本机构建默认回环，生产为 `192.168.64.1:18765`        |
+| `CLOUD_PRG_PEERS` | 生产设置为 CS64 的 WireGuard 地址                    |
+| `CLOUD_API_RPS`   | 默认 10，范围 1–19                                   |
+| `CLOUD_JWKS_URL`  | 本机 Authelia `http://127.0.0.1:9091/auth/jwks.json` |
 
-CLI 的调用结果为 JSON，订阅以逐行 JSON 输出。Rust 项目可用 `Client::connect(ClientConfig::default())`。用 `connection_status()` 观察状态，断线后重新连接并恢复动态注册、订阅。
+服务端用 `systemctl status cloud.service` 和 `journalctl -u cloud.service` 查状态。用 `systemctl show cloud.service -p ExecStart -p MainPID -p ControlGroup` 核对唯一程序与进程树。升级回滚走 NixOS 代次。浏览器退出或登录失效时，MCP 仍可初始化并报告状态。
 
-可选 [TOML 示例](config.example.toml) 用于调整运行限额。默认位置为 `%APPDATA%\PersonalResourceGateway\gateway.toml`，也可传 `--config` 指定文件。该文件缺失时使用内置默认值。`--log-level` 设置日志级别。升级时，将旧版含客户端配置的 TOML 移出默认路径，有自定义的运行限额时可按新示例迁入。覆盖解压版扩展后，在扩展管理页重新加载 Cloud115。扩展会在本地删除已保存的旧配置字段。
-
-- [架构](docs/architecture.md)
+- [工具和 OAuth](docs/mcp.md)
+- [进程和网络边界](docs/architecture.md)
 - [协议](docs/protocol.md)
-- [本机网络边界](docs/security.md)
-- [MCP 与已有 Tunnel](docs/mcp.md)
-- [CS64 验收与复测](docs/acceptance.md)
+- [验收和已知限制](docs/acceptance.md)

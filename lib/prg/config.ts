@@ -4,11 +4,16 @@ export interface PrgConfig {
   providerId: string;
 }
 
-export const defaults: PrgConfig = {
-  enabled: false,
-  endpoint: 'ws://127.0.0.1:18765/ws',
-  providerId: 'cloud115.cs64',
-};
+const localEndpoint = 'ws://127.0.0.1:18765/ws';
+const cloudEndpoint = 'ws://192.168.64.1:18765/ws';
+
+function defaultConnection(): PrgConfig {
+  return {
+    enabled: true,
+    endpoint: cloudEndpoint,
+    providerId: 'cloud115.' + crypto.randomUUID().replaceAll('-', ''),
+  };
+}
 
 export const statusKey = 'prgConnection';
 export const alarmName = 'prgReconnect';
@@ -18,21 +23,34 @@ export function validUri(value: string) {
 }
 
 export function validConfig(config: PrgConfig) {
-  const port = /^ws:\/\/127\.0\.0\.1:(\d{1,5})\/ws$/.exec(config.endpoint);
-  return (
-    !!port &&
-    Number(port[1]) > 0 &&
-    Number(port[1]) <= 65535 &&
-    config.providerId.length <= 130 &&
-    validUri(config.providerId)
-  );
+  try {
+    const url = new URL(config.endpoint);
+    const [a, b] = url.hostname.split('.').map(Number);
+    return (
+      (url.protocol === 'ws:' || url.protocol === 'wss:') &&
+      /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      url.pathname === '/ws' &&
+      (url.hostname === '127.0.0.1' ||
+        a === 10 ||
+        (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)) &&
+      config.providerId.length <= 130 &&
+      validUri(config.providerId)
+    );
+  } catch {
+    return false;
+  }
 }
 
-function connectionSettings(value?: Partial<PrgConfig>): PrgConfig {
+function connectionSettings(value: PrgConfig): PrgConfig {
   return {
-    enabled: value?.enabled === true,
-    endpoint: value?.endpoint || defaults.endpoint,
-    providerId: value?.providerId || defaults.providerId,
+    enabled: value.enabled === true,
+    endpoint: value.endpoint,
+    providerId: value.providerId,
   };
 }
 
@@ -43,17 +61,27 @@ async function settings<T>(
   operation: (store: IDBObjectStore) => IDBRequest<T>,
 ) {
   return new Promise<T>((resolve, reject) => {
-    const open = indexedDB.open('cloud115-prg', 2);
+    const open = indexedDB.open('cloud115-prg', 3);
     open.onupgradeneeded = ({ oldVersion }) => {
       if (oldVersion === 0) {
-        open.result.createObjectStore('settings');
+        open.result
+          .createObjectStore('settings')
+          .put(defaultConnection(), 'connection');
         return;
       }
       const store = open.transaction!.objectStore('settings');
       const previous = store.get('connection');
       previous.onsuccess = () => {
-        if (previous.result)
-          store.put(connectionSettings(previous.result), 'connection');
+        const migrated = defaultConnection();
+        const old = previous.result as Partial<PrgConfig> | undefined;
+        if (old?.providerId && validUri(old.providerId))
+          migrated.providerId = old.providerId;
+        if (old?.endpoint && old.endpoint !== localEndpoint) {
+          migrated.endpoint = old.endpoint;
+          migrated.enabled = old.enabled === true;
+          if (!validConfig(migrated)) migrated.endpoint = cloudEndpoint;
+        }
+        store.put(migrated, 'connection');
       };
     };
     open.onerror = () => reject(new Error('无法打开 PRG 配置。'));
@@ -74,9 +102,9 @@ async function settings<T>(
 }
 
 export async function loadConfig(): Promise<PrgConfig> {
-  return connectionSettings(
-    await settings('readonly', (store) => store.get('connection')),
-  );
+  return (await settings('readonly', (store) =>
+    store.get('connection'),
+  )) as PrgConfig;
 }
 
 export async function saveConfig(config: PrgConfig) {

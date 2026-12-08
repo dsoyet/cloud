@@ -8,7 +8,6 @@ export interface CoverResult {
 
 interface CoverRecord {
   fid: string;
-  key: string;
   image: Blob;
   inserted: number;
 }
@@ -157,16 +156,14 @@ export async function thumbnail(
   load: boolean,
   request: typeof fetch,
 ): Promise<CoverResult> {
-  const target = coverIdentity(fid, raw);
-  if (!target) return EMPTY;
+  if (!id(fid) || fid === '0') return EMPTY;
   const cached = await read(fid).catch(() => undefined);
-  if (
-    cached &&
-    coverKey(cached.key) === target.key &&
-    cached.image instanceof Blob
-  ) {
+  // The same file can switch between signed CDN routes or omit its cover URL.
+  if (cached?.image instanceof Blob) {
     return { image: await toDataUrl(cached.image), hit: true };
   }
+  const target = coverIdentity(fid, raw);
+  if (!target) return EMPTY;
   const queueKey = fid + ':' + target.key;
   const active = pending.get(queueKey);
   if (active) return active;
@@ -214,7 +211,6 @@ export async function thumbnail(
         if (image) {
           await write({
             fid,
-            key: target.key,
             image,
             inserted: Date.now(),
           }).catch(() => {});

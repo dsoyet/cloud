@@ -7,7 +7,7 @@ use prg::{
 use prg_mcp::{Gateway, PrgMcp};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{
         AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
@@ -28,8 +28,8 @@ struct Stdio {
 }
 
 impl Stdio {
-    fn launch() -> Self {
-        let gateway = Gateway::from_env();
+    fn launch(router: Arc<router::Gateway>) -> Self {
+        let gateway = Gateway::new(router);
         let (server, client) = duplex(32_768);
         let (output, input) = split(client);
         let task = tokio::spawn(async move {
@@ -40,7 +40,6 @@ impl Stdio {
                 .waiting()
                 .await
                 .unwrap();
-            gateway.disconnect().await;
         });
         Self {
             task,
@@ -118,10 +117,13 @@ call_ms = 350
     .unwrap()
 }
 
-async fn start(listener: TcpListener) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+async fn start(
+    listener: TcpListener,
+    gateway: Arc<router::Gateway>,
+) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
     let (stop, wait) = oneshot::channel();
     let task = tokio::spawn(async move {
-        router::serve(listener, fixture(), async {
+        router::serve_browser(listener, gateway, &[], async {
             let _ = wait.await;
         })
         .await
@@ -150,8 +152,6 @@ fn stdio_with_independent_mock_provider() {
     drop(socket);
     // This test is alone in its integration-test process; write configuration before the runtime.
     unsafe {
-        std::env::set_var("PRG_ENDPOINT", format!("ws://{bind}/ws"));
-        std::env::set_var("PRG_REALM", "prg");
         std::env::set_var("PRG_MCP_MAX_RESPONSE_BYTES", "1024");
         std::env::set_var("PRG_MCP_TIMEOUT_MS", "2000");
     }
@@ -168,7 +168,8 @@ fn stdio_with_independent_mock_provider() {
 
 async fn test_scenario(bind: SocketAddr) {
     let endpoint = format!("ws://{bind}/ws");
-    let mut mcp = Stdio::launch();
+    let gateway = router::Gateway::new(fixture(), 10).unwrap();
+    let mut mcp = Stdio::launch(gateway.clone());
     let init = mcp
         .request(
             "initialize",
@@ -178,7 +179,7 @@ async fn test_scenario(bind: SocketAddr) {
             }),
         )
         .await;
-    assert_eq!(init["result"]["serverInfo"]["name"], "prg-mcp");
+    assert_eq!(init["result"]["serverInfo"]["name"], "Cloud115");
     assert!(
         init["result"]["instructions"]
             .as_str()
@@ -190,12 +191,19 @@ async fn test_scenario(bind: SocketAddr) {
         .await;
     let found = mcp.request("tools/list", json!({})).await;
     let tools = found["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 28);
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool["name"] == "delete_files")
+            .unwrap()["annotations"]["destructiveHint"],
+        true
+    );
     for tool in tools {
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
-        assert_eq!(tool["annotations"]["destructiveHint"], false);
         assert_eq!(tool["inputSchema"]["type"], "object");
-        assert_eq!(tool["outputSchema"]["type"], "object");
+        if !tool["outputSchema"].is_null() {
+            assert_eq!(tool["outputSchema"]["type"], "object");
+        }
     }
     let directory_tool = tools
         .iter()
@@ -207,15 +215,14 @@ async fn test_scenario(bind: SocketAddr) {
     );
     assert_eq!(directory_tool["inputSchema"]["additionalProperties"], false);
 
-    let down = mcp.tool("get_gateway_status", json!({})).await;
-    assert_eq!(value(&down)["connected"], false);
-    assert_eq!(value(&down)["error"]["code"], "gateway_unavailable");
+    let up = mcp.tool("get_gateway_status", json!({})).await;
+    assert_eq!(value(&up)["connected"], true);
     assert_eq!(
-        error(&mcp.tool("list_providers", json!({})).await),
-        "gateway_unavailable"
+        value(&mcp.tool("list_providers", json!({})).await)["providers"],
+        json!([])
     );
 
-    let (stop, task) = start(TcpListener::bind(bind).await.unwrap()).await;
+    let (stop, task) = start(TcpListener::bind(bind).await.unwrap(), gateway.clone()).await;
     sleep(Duration::from_millis(550)).await;
     assert_eq!(
         value(&mcp.tool("get_gateway_status", json!({})).await)["protocol_version"],
@@ -364,9 +371,9 @@ async fn test_scenario(bind: SocketAddr) {
     task.await.unwrap();
     assert_eq!(
         value(&mcp.tool("get_gateway_status", json!({})).await)["connected"],
-        false
+        true
     );
-    let (stop, task) = start(TcpListener::bind(bind).await.unwrap()).await;
+    let (stop, task) = start(TcpListener::bind(bind).await.unwrap(), gateway.clone()).await;
     sleep(Duration::from_millis(550)).await;
     assert_eq!(
         value(&mcp.tool("get_gateway_status", json!({})).await)["connected"],

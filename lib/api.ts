@@ -81,7 +81,10 @@ export async function cachedCover(
     url,
     load,
   }).catch(() => ({ image: null }) as CoverResult);
-  if (result.hit)
-    setRequestStats((stats) => ({ ...stats, hits: stats.hits + 1 }));
+  if (result.hit) recordCoverHit();
   return result;
+}
+
+export function recordCoverHit() {
+  setRequestStats((stats) => ({ ...stats, hits: stats.hits + 1 }));
 }

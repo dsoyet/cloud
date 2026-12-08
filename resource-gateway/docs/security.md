@@ -1,10 +1,6 @@
-# PRG 本机网络边界
+# 网络与凭据
 
-本项目目前为单用户、本机运行的实验性软件，不具备多用户安全隔离能力。在未来开放局域网或公网访问之前，需要重新评估认证与授权设计。
-
-- Gateway 固定监听 IPv4 `127.0.0.1:18765`，WebSocket 路径为 `/ws`。
-- 浏览器发送的 WebSocket Origin 必须是有效的 Chromium 扩展来源 `chrome-extension://<扩展 ID>`。HTTP 或 HTTPS 网页、`null`、畸形值和重复的 Origin 头都会被拒绝。
-- 本机程序可以省略 Origin 并使用匿名会话。受信任的本机程序和已安装的扩展属于同一个信任边界，均可访问 Gateway 和已注册的 RPC。
-- 网关检查消息格式、大小、并发、超时和队列上限。会话结束后释放动态方法、订阅、Provider 和挂起调用。
-- 115 登录凭据留在浏览器内。现有 MCP 工具只返回在线状态和白名单内的文件、目录元数据。所有目录请求继续由 Cloud115 发出。
-- OpenAI Secure MCP Tunnel 的上游认证由已有 Tunnel 管理。本机 Gateway 保持回环监听。
+- Caddy 提供公网上的 TLS 和 MCP 路由。服务端逐个 HTTP 请求校验 Authelia RS256 Access Token 的签名、issuer、Cloud115 audience、客户端、用户、时间和 scope。MCP 监听回环。
+- PRG 绑定 WireGuard IPv4 地址，在 NixOS 防火墙仅向该接口开放端口。应用只接受配置的 WireGuard peer 来源以及 Chromium 扩展 Origin。WireGuard 内的指定 peer 属于同一个信任边界，PRG Session 使用匿名 WAMP。
+- 网盘 Cookie 由浏览器附加给指定 115 API 域。RPC 与 MCP 只传输类型化参数和经过字段筛选的结果。分享码本身能用于识别分享，按用户请求处理。
+- 文件删除进入回收站。工具不会永久删除文件、清空回收站、执行脚本或向调用方提供可自行组合的 HTTP 请求能力。

@@ -30,7 +30,6 @@ export function createConnection(
   let stop: (() => void) | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let delay = 0;
-  const handlers = createHandlers(version);
 
   function start() {
     if (stop || retry || !config?.enabled) return;
@@ -94,13 +93,63 @@ export function createConnection(
       receive: (frame: Wire) => void,
       kwargs?: object,
     ) {
-      if (pending.size >= 8) return end('Gateway 请求队列已满');
+      if (pending.size >= 24) return end('Gateway 请求队列已满');
       const id = ++request;
       const message: Wire = [code, id, {}, uri];
       if (kwargs) message.push([], kwargs);
       pending.set(id, receive);
       if (!send(message)) end('无法发送 Gateway 请求');
     }
+
+    function gatewayCall(procedure: string) {
+      return new Promise<unknown>((resolve, reject) => {
+        if (lifetime.signal.aborted)
+          return reject(new PrgError('prg.error.connection_lost'));
+        const abort = () => reject(new PrgError('prg.error.connection_lost'));
+        lifetime.signal.addEventListener('abort', abort, { once: true });
+        exchange(48, procedure, (frame) => {
+          lifetime.signal.removeEventListener('abort', abort);
+          if (frame[0] === 50 && Array.isArray(frame[3])) resolve(frame[3][0]);
+          else
+            reject(
+              new PrgError(
+                typeof frame[4] === 'string'
+                  ? frame[4]
+                  : 'prg.error.connection_lost',
+              ),
+            );
+        });
+      });
+    }
+
+    const upstream: typeof fetch = async (url, options) => {
+      const signal = options?.signal
+        ? AbortSignal.any([options.signal, lifetime.signal])
+        : lifetime.signal;
+      for (;;) {
+        signal.throwIfAborted();
+        const slot = await gatewayCall('prg.system.api.reserve');
+        if (
+          !dict(slot) ||
+          typeof slot.retry_ms !== 'number' ||
+          slot.retry_ms < 0 ||
+          slot.retry_ms > 1000
+        )
+          throw new PrgError('prg.error.connection_lost');
+        if (slot.retry_ms === 0) break;
+        await new Promise((resolve) =>
+          setTimeout(resolve, slot.retry_ms as number),
+        );
+      }
+      signal.throwIfAborted();
+      const response = await fetch(url, { ...options, signal });
+      if (response.status === 429 || response.status === 503)
+        await gatewayCall('prg.system.api.pause').catch(() => {});
+      return response;
+    };
+    const handlers = createHandlers(version, upstream, () =>
+      gatewayCall('prg.system.api.pause').catch(() => {}),
+    );
 
     function ready() {
       phase = 'ready';
@@ -185,11 +234,15 @@ export function createConnection(
         }
         calls++;
         try {
+          const invocationSignal = AbortSignal.any([
+            lifetime.signal,
+            AbortSignal.timeout(11_000),
+          ]);
           const result = await handlers(
             method,
             positional,
             keyword,
-            lifetime.signal,
+            invocationSignal,
           );
           if (!send([70, invocation, {}, [result]]))
             send([8, 68, invocation, {}, 'prg.error.resource_limit']);

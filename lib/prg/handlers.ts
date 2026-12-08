@@ -1,21 +1,22 @@
 import { DirectoryError, queuedList } from '../backend';
 import { id, isFolder, type PageData } from '../model';
+import { driveMethods, driveOperation, invalid, PrgError } from './operations';
 
-export const capabilities = ['ping', 'status', 'resource.list'] as const;
+export const capabilities = [
+  'ping',
+  'status',
+  'resource.list',
+  ...driveMethods,
+] as const;
 type Method = (typeof capabilities)[number];
 
-export class PrgError extends Error {
-  readonly uri: string;
+export { PrgError };
 
-  constructor(uri: string) {
-    super(uri);
-    this.uri = uri;
-  }
-}
-
-const invalid = () => new PrgError('wamp.error.invalid_argument');
-
-export function createHandlers(version: string) {
+export function createHandlers(
+  version: string,
+  request: typeof fetch,
+  pause: () => Promise<unknown>,
+) {
   let login: { state: string; expires: number } | undefined;
   let probe: Promise<string> | undefined;
 
@@ -26,7 +27,7 @@ export function createHandlers(version: string) {
     signal: AbortSignal,
   ): Promise<PageData> {
     try {
-      const page = await queuedList(folder, offset, limit, fetch, signal);
+      const page = await queuedList(folder, offset, limit, request, signal);
       login = { state: 'authenticated', expires: Date.now() + 30_000 };
       return page;
     } catch (error) {
@@ -39,10 +40,13 @@ export function createHandlers(version: string) {
           expires: Date.now() + 30_000,
         };
       }
+      if (error instanceof PrgError) throw error;
       throw new PrgError(
-        error instanceof DirectoryError && error.status === 429
-          ? 'prg.error.rate_limited'
-          : 'prg.error.provider_operation_failed',
+        error instanceof DirectoryError && error.status === 401
+          ? 'prg.error.not_authenticated'
+          : error instanceof DirectoryError && error.status === 429
+            ? 'prg.error.rate_limited'
+            : 'prg.error.provider_operation_failed',
       );
     }
   }
@@ -67,6 +71,8 @@ export function createHandlers(version: string) {
     signal: AbortSignal,
   ) => {
     if (args.length !== 0) throw invalid();
+    if (method !== 'resource.list' && method !== 'ping' && method !== 'status')
+      return driveOperation(method, kwargs, signal, request, pause);
     if (method !== 'resource.list') {
       if (Object.keys(kwargs).length) throw invalid();
       if (method === 'ping') return { ok: true };

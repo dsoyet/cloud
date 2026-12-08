@@ -28,6 +28,7 @@ assert.deepEqual(manifest.host_permissions, [
   'https://cdnfhnfdfs.115.com/*',
   'https://cdnfhnfile.115.com/*',
   'https://cdnfhnfile.115cdn.net/*',
+  'https://clouddownload.115.com/*',
 ]);
 assert.equal(manifest.content_scripts[0].world, 'ISOLATED');
 assert.equal(manifest.content_scripts[0].all_frames, true);
@@ -95,8 +96,10 @@ try {
       const url = new URL(route.request().url());
       if (
         url.hostname === 'cdnimg.115.com' &&
-        (/^\/(?:2{32}|3{32})$/.test(url.pathname) ||
-          url.pathname.endsWith('/cover/fixture.jpg')) &&
+        (/^\/(?:2{32}|3{32}|4{32}|5{32})$/.test(url.pathname) ||
+          url.pathname.endsWith('/cover/fixture.jpg') ||
+          url.pathname === '/thumb/renewed.jpg' ||
+          url.pathname === '/cover/legacy.jpg') &&
         !route.request().serviceWorker()
       )
         directCoverRequests++;
@@ -199,13 +202,15 @@ try {
             iv: '1',
             ec: 0,
             u:
-              'https://cdnimg.115.com/' +
-              String(generation).repeat(32) +
-              '/' +
-              globalThis.directoryFixtureRequests.length
-                .toString(16)
-                .padStart(8, '0') +
-              '/cover/fixture.jpg',
+              generation === 1
+                ? 'https://cdnimg.115.com/' +
+                  '1'.repeat(32) +
+                  '/' +
+                  globalThis.directoryFixtureRequests.length
+                    .toString(16)
+                    .padStart(8, '0') +
+                  '/cover/fixture.jpg'
+                : 'https://cdnimg.115.com/thumb/renewed.jpg',
           };
           const data =
             cid === '429'
@@ -231,7 +236,10 @@ try {
                       fid: '21',
                       n: '测试视频 2',
                       pc: 'ClipNext',
-                      u: 'https://cdnimg.115.com/' + '2'.repeat(32),
+                      u:
+                        generation === 1
+                          ? 'https://cdnimg.115.com/' + '2'.repeat(32)
+                          : '',
                     },
                     {
                       ...clip,
@@ -241,13 +249,21 @@ try {
                       u: 'https://cdnimg.115.com/' + '3'.repeat(32),
                     },
                   ]
-                : offset === '100'
-                  ? [clip]
-                  : [
-                      { cid: '2', n: '样本目录' },
-                      { n: '过滤项.txt', fid: '30' },
-                      clip,
-                    ];
+                : cid === '4321'
+                  ? [
+                      {
+                        ...clip,
+                        fid: '26',
+                        u: 'https://cdnimg.115.com/cover/legacy.jpg',
+                      },
+                    ]
+                  : offset === '100'
+                    ? [clip]
+                    : [
+                        { cid: '2', n: '样本目录' },
+                        { n: '过滤项.txt', fid: '30' },
+                        clip,
+                      ];
           return Response.json({
             state: true,
             count: cid === '0' ? 120 : data.length,
@@ -642,6 +658,44 @@ try {
   );
   await grid.waitFor();
   assert.equal(await host.count(), 1);
+
+  await page.goto('https://115.com/unmatched');
+  await page.evaluate(async (base64) => {
+    const image = new Blob(
+      [Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))],
+      {
+        type: 'image/png',
+      },
+    );
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('explorer_cover_db', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('covers');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('covers', 'readwrite');
+        tx.objectStore('covers').put(image, '26');
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+  }, png);
+  await page.goto('https://115.com/storage/allfiles?cid=4321');
+  await covers.first().waitFor();
+  assert.match(
+    await toolbar.locator('.explorer-request-count').getAttribute('title'),
+    /115 接口请求 1 · 封面下载请求 0 · 本地封面命中 1/,
+  );
+  assert.equal(
+    await restarted.evaluate(() => globalThis.coverFixtureRequests.length),
+    0,
+    'the UserScript cover database is reusable from the same profile',
+  );
+  assert.equal(directCoverRequests, 0);
+
   await page.goto('https://115.com/storage/allfiles?cid=429');
   await toolbar
     .locator('.explorer-request-count[title*="封面下载请求 1"]')

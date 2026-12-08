@@ -5,26 +5,22 @@ import {
   untrack,
   type Accessor,
 } from 'solid-js';
-import { cachedCover } from './api';
+import { cachedCover, recordCoverHit } from './api';
+import { readLegacyCover } from './legacy-cover-cache';
 import { getCoverUrl, type FileItem } from './model';
 
-interface CoverSource {
-  url: string;
-  image: string;
-}
-
 export function createCoverSources(files: Accessor<FileItem[]>) {
-  const [sources, setSources] = createSignal<Record<string, CoverSource>>({});
+  const [sources, setSources] = createSignal<Record<string, string>>({});
   createEffect(() => {
     const targets = files().flatMap((file) => {
       const url = getCoverUrl(file);
-      return file.fid && url ? [{ fid: file.fid, url }] : [];
+      return file.fid ? [{ fid: file.fid, url }] : [];
     });
     const retained = untrack(sources);
-    const initial: Record<string, CoverSource> = {};
+    const initial: Record<string, string> = {};
     for (const target of targets) {
-      const entry = retained[target.fid];
-      if (entry?.url === target.url) initial[target.fid] = entry;
+      const image = retained[target.fid];
+      if (image) initial[target.fid] = image;
     }
     setSources(initial);
     let active = true;
@@ -33,11 +29,11 @@ export function createCoverSources(files: Accessor<FileItem[]>) {
     });
     const tasks = targets.filter((item) => !initial[item.fid]);
 
-    function display(item: { fid: string; url: string }, image: string) {
+    function display(fid: string, image: string) {
       if (active)
         setSources((current) => ({
           ...current,
-          [item.fid]: { url: item.url, image },
+          [fid]: image,
         }));
     }
 
@@ -47,26 +43,29 @@ export function createCoverSources(files: Accessor<FileItem[]>) {
       for (let offset = 0; active && offset < tasks.length; offset += 4) {
         const batch = tasks.slice(offset, offset + 4);
         const results = await Promise.all(
-          batch.map((item) => cachedCover(item.fid, item.url, false)),
+          batch.map(async (item) => {
+            const local = await cachedCover(item.fid, item.url, false);
+            if (local.image || !active) return local.image;
+            const legacy = await readLegacyCover(item.fid);
+            if (legacy && active) recordCoverHit();
+            return legacy;
+          }),
         );
         if (!active) return;
         for (const [index, item] of batch.entries()) {
-          const image = results[index]?.image;
-          if (image) display(item, image);
-          else missing.push(item);
+          const image = results[index];
+          if (image) display(item.fid, image);
+          else if (item.url) missing.push(item);
         }
       }
       // Keep only one outstanding download for this view. Leaving a folder cancels its unsent work.
       for (const item of missing) {
         if (!active) return;
         const result = await cachedCover(item.fid, item.url, true);
-        if (result.image) display(item, result.image);
+        if (result.image) display(item.fid, result.image);
         if (result.blocked) return;
       }
     })();
   });
-  return (file: FileItem) => {
-    const entry = file.fid ? sources()[file.fid] : undefined;
-    return entry?.url === getCoverUrl(file) ? entry?.image : undefined;
-  };
+  return (file: FileItem) => (file.fid ? sources()[file.fid] : undefined);
 }

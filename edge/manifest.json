@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Cloud115 离线下载",
+  "version": "1.0.0",
+  "description": "通过 WireGuard 把右键选中的磁力链接提交给已连接的 115 浏览器。",
+  "permissions": ["contextMenus"],
+  "host_permissions": ["http://192.168.64.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Cloud115 离线下载" }
+}

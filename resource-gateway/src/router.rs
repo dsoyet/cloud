@@ -1,8 +1,8 @@
 use crate::{
     config::{Config, valid_origin},
     protocol::{
-        self, Message as Frame, Provider, SUBPROTOCOL, extend_payload, frame, id, payload, string,
-        valid_uri,
+        self, Message as Frame, Payload, Provider, RpcError, SUBPROTOCOL, extend_payload, frame,
+        id, payload, string, valid_uri,
     },
 };
 use futures_util::{SinkExt, StreamExt};
@@ -11,8 +11,9 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -41,6 +42,23 @@ struct Session {
     output: mpsc::Sender<Frame>,
     close: watch::Sender<bool>,
     resources: usize,
+    connected_at: u64,
+    last_input: Instant,
+}
+
+impl Session {
+    fn new(output: mpsc::Sender<Frame>, close: watch::Sender<bool>) -> Self {
+        Self {
+            output,
+            close,
+            resources: 0,
+            connected_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            last_input: Instant::now(),
+        }
+    }
 }
 
 struct Registration {
@@ -58,6 +76,7 @@ struct Call {
     request: u64,
     callee: u64,
     deadline: Instant,
+    mutation: bool,
 }
 
 struct State {
@@ -70,10 +89,15 @@ struct State {
     providers: HashMap<String, (u64, Provider)>,
     calls: HashMap<u64, Call>,
     caller_requests: HashSet<(u64, u64)>,
+    next_api: Instant,
+    api_paused: Instant,
+    api_gap: Duration,
+    api_grants: u64,
+    api_blocks: u64,
 }
 
 impl State {
-    fn new(config: Config) -> Self {
+    fn new(config: Config, requests_per_second: u32) -> Self {
         Self {
             config,
             started: Instant::now(),
@@ -84,6 +108,11 @@ impl State {
             providers: HashMap::new(),
             calls: HashMap::new(),
             caller_requests: HashSet::new(),
+            next_api: Instant::now(),
+            api_paused: Instant::now(),
+            api_gap: Duration::from_millis(1000_u64.div_ceil(requests_per_second.into())),
+            api_grants: 0,
+            api_blocks: 0,
         }
     }
 
@@ -196,8 +225,36 @@ impl State {
             "prg.system.info" if empty => Ok(json!({
                 "version": env!("CARGO_PKG_VERSION"), "protocol_version": protocol::VERSION,
                 "uptime_seconds": self.started.elapsed().as_secs(),
-                "capabilities": ["dealer","broker","wamp.2.json"]
+                "capabilities": ["dealer","broker","wamp.2.json","api.rate.v1"],
+                "pending_calls": self.calls.len(),
+                "online_providers": self.providers.len(),
+                "upstream_permits": self.api_grants,
+                "upstream_cooldowns": self.api_blocks
             })),
+            "prg.system.api.reserve" | "prg.system.api.pause" if empty => {
+                if !self
+                    .providers
+                    .values()
+                    .any(|(session, _)| *session == owner)
+                {
+                    return Some(Err(INVALID));
+                }
+                let now = Instant::now();
+                if uri.ends_with(".pause") {
+                    self.api_paused = self.api_paused.max(now + Duration::from_secs(60));
+                    self.api_blocks += 1;
+                    Ok(json!({"ok": true}))
+                } else if self.api_paused > now {
+                    Err("prg.error.rate_limited")
+                } else if self.next_api > now {
+                    let wait = self.next_api - now;
+                    Ok(json!({"retry_ms": wait.as_millis().max(1)}))
+                } else {
+                    self.next_api = now + self.api_gap;
+                    self.api_grants += 1;
+                    Ok(json!({"retry_ms": 0}))
+                }
+            }
             "prg.provider.register" if args.is_empty() => (|| {
                 let provider: Provider =
                     serde_json::from_value(kwargs.into()).map_err(|_| INVALID)?;
@@ -239,9 +296,15 @@ impl State {
                         .filter(|name| valid_uri(name))
                         .ok_or(INVALID)?;
                     if uri.ends_with(".status") {
-                        Ok(
-                            json!({"provider_id": name, "online": self.providers.contains_key(name)}),
-                        )
+                        let session = self
+                            .providers
+                            .get(name)
+                            .and_then(|(id, _)| self.sessions.get(id));
+                        Ok(json!({
+                            "provider_id": name, "online": session.is_some(),
+                            "connected_at_unix": session.map(|peer| peer.connected_at),
+                            "last_message_age_seconds": session.map(|peer| peer.last_input.elapsed().as_secs()),
+                        }))
                     } else {
                         self.providers
                             .get(name)
@@ -252,6 +315,8 @@ impl State {
             }
             "prg.system.ping"
             | "prg.system.info"
+            | "prg.system.api.reserve"
+            | "prg.system.api.pause"
             | "prg.provider.register"
             | "prg.provider.list"
             | "prg.provider.describe"
@@ -294,6 +359,11 @@ impl State {
             self.error(owner, 48, request, BUSY);
             return;
         }
+        let mutation = is_drive_mutation(uri);
+        if mutation && self.calls.values().any(|call| call.mutation) {
+            self.error(owner, 48, request, BUSY);
+            return;
+        }
         let (callee, reg_id) = (registration.owner, registration.id);
         let invocation = self.allocate();
         let mut message = frame(json!([68, invocation, reg_id, {}]));
@@ -307,6 +377,7 @@ impl State {
                     request,
                     callee,
                     deadline: Instant::now() + Duration::from_millis(self.config.limits.call_ms),
+                    mutation,
                 },
             );
         } else {
@@ -515,6 +586,8 @@ fn is_builtin(uri: &str) -> bool {
         uri,
         "prg.system.ping"
             | "prg.system.info"
+            | "prg.system.api.reserve"
+            | "prg.system.api.pause"
             | "prg.provider.register"
             | "prg.provider.list"
             | "prg.provider.describe"
@@ -522,14 +595,84 @@ fn is_builtin(uri: &str) -> bool {
     )
 }
 
-struct Gateway {
+fn is_drive_mutation(uri: &str) -> bool {
+    if !uri.starts_with("prg.provider.") {
+        return false;
+    }
+    let Some((base, action)) = uri.rsplit_once('.') else {
+        return false;
+    };
+    let Some((_, group)) = base.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        (group, action),
+        ("directory", "create")
+            | ("file", "move" | "copy" | "rename" | "trash" | "star")
+            | ("recycle", "restore")
+            | ("label", "set")
+            | ("offline", "add" | "remove")
+            | ("share", "create" | "cancel")
+    )
+}
+
+pub struct Gateway {
     config: Config,
     state: Mutex<State>,
 }
 
 impl Gateway {
+    pub fn new(config: Config, requests_per_second: u32) -> io::Result<Arc<Self>> {
+        config.validate().map_err(io::Error::other)?;
+        if !(1..=19).contains(&requests_per_second) {
+            return Err(io::Error::other("API rate must be between 1 and 19"));
+        }
+        Ok(Arc::new(Self {
+            state: Mutex::new(State::new(config.clone(), requests_per_second)),
+            config,
+        }))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("router state poisoned")
+    }
+
+    /// Dispatch through the same dealer as WebSocket clients, without a second transport.
+    pub async fn call(&self, uri: &str, args: Payload) -> Result<Payload, RpcError> {
+        let (output, mut messages) = mpsc::channel(2);
+        let (close, _closing) = watch::channel(false);
+        let session = {
+            let mut state = self.state();
+            let session = state.allocate();
+            state.sessions.insert(session, Session::new(output, close));
+            state.call(session, 1, uri, args);
+            session
+        };
+        let _session = InternalSession {
+            gateway: self,
+            session,
+        };
+        let deadline = Duration::from_millis(self.config.limits.call_ms + 200);
+        let reply = time::timeout(deadline, messages.recv())
+            .await
+            .map_err(|_| RpcError::new(TIMEOUT))?
+            .ok_or_else(|| RpcError::new(CLOSED))?;
+        match id(&reply, 0) {
+            Some(50) => payload(&reply, 3).ok_or_else(|| RpcError::new(INVALID)),
+            Some(8) => Err(RpcError::new(string(&reply, 4).unwrap_or(INVALID))),
+            _ => Err(RpcError::new(INVALID)),
+        }
+    }
+}
+
+struct InternalSession<'a> {
+    gateway: &'a Gateway,
+    session: u64,
+}
+
+impl Drop for InternalSession<'_> {
+    fn drop(&mut self) {
+        self.gateway.state().remove(self.session);
     }
 }
 
@@ -538,15 +681,31 @@ pub async fn serve(
     config: Config,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    config.validate().map_err(io::Error::other)?;
-    if listener.local_addr()?.ip() != std::net::Ipv4Addr::LOCALHOST {
+    if listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
         return Err(io::Error::other("listener must bind 127.0.0.1"));
     }
-    let slots = Arc::new(Semaphore::new(config.limits.connections));
-    let gateway = Arc::new(Gateway {
-        state: Mutex::new(State::new(config.clone())),
-        config,
-    });
+    serve_browser(listener, Gateway::new(config, 10)?, &[], shutdown).await
+}
+
+/// Only the explicitly configured WireGuard peers may enter the private listener.
+pub async fn serve_browser(
+    listener: TcpListener,
+    gateway: Arc<Gateway>,
+    peers: &[IpAddr],
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    let address = listener.local_addr()?;
+    let private = !address.ip().is_loopback();
+    if (private && (!private_address(address) || peers.is_empty()))
+        || peers
+            .iter()
+            .any(|peer| !private_address(SocketAddr::new(*peer, 0)))
+    {
+        return Err(io::Error::other(
+            "PRG listener requires a private IPv4 address and private peers",
+        ));
+    }
+    let slots = Arc::new(Semaphore::new(gateway.config.limits.connections));
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let mut expire = time::interval(Duration::from_millis(100));
@@ -559,15 +718,16 @@ pub async fn serve(
                 if result.is_err() { tracing::warn!("gateway connection task stopped unexpectedly"); }
             }
             accepted = listener.accept() => {
-                let (stream, _) = match accepted {
+                let (stream, peer) = match accepted {
                     Ok(value) => value,
                     Err(error) => break Err(error),
                 };
+                if private && !peers.contains(&peer.ip()) { continue; }
                 let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                 let (gate, stopping) = (gateway.clone(), stop.subscribe());
                 tasks.spawn(async move {
                     let _slot = slot;
-                    connection(stream, gate, stopping).await;
+                    connection(stream, gate, stopping, private).await;
                 });
             }
         }
@@ -585,13 +745,22 @@ pub async fn serve(
     result
 }
 
+fn private_address(address: SocketAddr) -> bool {
+    matches!(address.ip(), IpAddr::V4(ip) if ip.is_private())
+}
+
 fn refuse(status: StatusCode) -> ErrorResponse {
     let mut response = ErrorResponse::new(None);
     *response.status_mut() = status;
     response
 }
 
-async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::Receiver<bool>) {
+async fn connection(
+    stream: TcpStream,
+    gate: Arc<Gateway>,
+    mut stopping: watch::Receiver<bool>,
+    require_origin: bool,
+) {
     let limits = &gate.config.limits;
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(limits.message_bytes))
@@ -606,9 +775,9 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
                     return Err(refuse(StatusCode::NOT_FOUND));
                 }
                 let mut origins = request.headers().get_all(header::ORIGIN).iter();
-                if let Some(value) = origins.next()
-                    && (origins.next().is_some() || !value.to_str().is_ok_and(valid_origin))
-                {
+                if origins.next().map_or(require_origin, |value| {
+                    origins.next().is_some() || !value.to_str().is_ok_and(valid_origin)
+                }) {
                     return Err(refuse(StatusCode::FORBIDDEN));
                 }
                 if !request
@@ -644,14 +813,9 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
     };
     let (output, mut messages) = mpsc::channel(limits.queue);
     let (close, mut closing) = watch::channel(false);
-    gate.state().sessions.insert(
-        session,
-        Session {
-            output,
-            close,
-            resources: 0,
-        },
-    );
+    gate.state()
+        .sessions
+        .insert(session, Session::new(output, close));
     let interval = Duration::from_millis(limits.heartbeat_ms);
     let mut tick = time::interval_at(time::Instant::now() + interval, interval);
     let mut last_input = Instant::now();
@@ -673,14 +837,17 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
             incoming = socket.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
                     let Ok(value) = serde_json::from_str::<Frame>(&text) else { break };
-                    if !gate.state().handle(session, &value) { break; }
                     last_input = Instant::now();
+                    let mut state = gate.state();
+                    state.sessions.get_mut(&session).expect("connected session").last_input = last_input;
+                    if !state.handle(session, &value) { break; }
                     None
                 }
                 Some(Ok(Message::Pong(bytes))) => {
                     if expected_pong.as_ref().is_some_and(|value| value == &bytes) {
                         expected_pong = None;
                         last_input = Instant::now();
+                        gate.state().sessions.get_mut(&session).expect("connected session").last_input = last_input;
                     }
                     None
                 }

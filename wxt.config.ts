@@ -4,6 +4,8 @@ import { cloud115Runner } from './scripts/runner';
 export default defineConfig({
   modules: ['@wxt-dev/module-solid', '@wxt-dev/unocss'],
   manifestVersion: 3,
+  // Two dev servers would overwrite the same unpacked extension directory.
+  dev: { server: { port: 3000, strictPort: true } },
   manifest: {
     name: 'Cloud115',
     minimum_chrome_version: '125',
@@ -15,6 +17,7 @@ export default defineConfig({
       'https://cdnfhnfdfs.115.com/*',
       'https://cdnfhnfile.115.com/*',
       'https://cdnfhnfile.115cdn.net/*',
+      'https://clouddownload.115.com/*',
     ],
   },
   vite: () => ({ build: { target: 'chrome125' } }),

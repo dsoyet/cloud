@@ -1,15 +1,12 @@
 use prg::{
-    client::{Client, ClientConfig, ConnectionStatus},
     protocol::{Kwargs, RpcError},
+    router,
 };
 use rmcp::ErrorData;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{env, sync::Arc, time::Duration};
-use tokio::{
-    sync::{Mutex, Semaphore},
-    time::{self, Instant},
-};
+use tokio::sync::Semaphore;
 
 #[derive(Clone, Copy)]
 pub struct Failure {
@@ -20,9 +17,17 @@ pub struct Failure {
 impl Failure {
     fn from_rpc(error: RpcError) -> Self {
         match error.uri.as_str() {
-            "prg.error.provider_offline" | "prg.error.outcome_unknown" => Self {
+            "prg.error.provider_offline" => Self {
                 code: "provider_unavailable",
                 message: "The Provider did not respond. Start its app and enable PRG. For Cloud115, start the 115 browser.",
+            },
+            "prg.error.outcome_unknown" => Self {
+                code: "outcome_unknown",
+                message: "The browser disconnected after dispatch. Check whether the change occurred before retrying.",
+            },
+            "prg.error.not_authenticated" => Self {
+                code: "not_authenticated",
+                message: "Sign in to 115 in the connected browser.",
             },
             "wamp.error.no_such_procedure" => Self {
                 code: "unsupported",
@@ -93,15 +98,9 @@ pub fn invalid(message: &'static str) -> Failure {
     }
 }
 
-struct Connection {
-    client: Option<Client>,
-    retry: Option<(Instant, Failure)>,
-}
-
 #[derive(Clone)]
 pub struct Gateway {
-    config: Arc<ClientConfig>,
-    connection: Arc<Mutex<Connection>>,
+    router: Arc<router::Gateway>,
     slots: Arc<Semaphore>,
     pub timeout: Duration,
     pub max_items: usize,
@@ -117,17 +116,9 @@ fn setting(name: &str, default: usize, min: usize, max: usize) -> usize {
 }
 
 impl Gateway {
-    pub fn from_env() -> Self {
-        let mut config = ClientConfig::default();
-        config.endpoint = env::var("PRG_ENDPOINT").unwrap_or(config.endpoint);
-        config.realm = env::var("PRG_REALM").unwrap_or(config.realm);
-        config.timeout = Duration::from_secs(35);
+    pub fn new(router: Arc<router::Gateway>) -> Self {
         Self {
-            config: Arc::new(config),
-            connection: Arc::new(Mutex::new(Connection {
-                client: None,
-                retry: None,
-            })),
+            router,
             slots: Arc::new(Semaphore::new(setting("PRG_MCP_CONCURRENCY", 8, 1, 16))),
             timeout: Duration::from_millis(
                 setting("PRG_MCP_TIMEOUT_MS", 20_000, 500, 30_000) as u64
@@ -137,59 +128,8 @@ impl Gateway {
         }
     }
 
-    pub async fn disconnect(&self) {
-        let client = self.connection.lock().await.client.take();
-        if let Some(client) = client {
-            let _ = time::timeout(Duration::from_secs(2), client.disconnect()).await;
-        }
-    }
-
     pub fn connected(&self) -> bool {
-        self.connection.try_lock().is_ok_and(|state| {
-            state.client.as_ref().is_some_and(|client| {
-                *client.connection_status().borrow() == ConnectionStatus::Connected
-            })
-        })
-    }
-
-    async fn connect(&self) -> Result<Client, Failure> {
-        let spec = &self.config;
-        let mut state = self.connection.lock().await;
-        if let Some(client) = &state.client
-            && *client.connection_status().borrow() == ConnectionStatus::Connected
-        {
-            return Ok(client.clone());
-        }
-        state.client = None;
-        if let Some((until, failure)) = state.retry
-            && Instant::now() < until
-        {
-            return Err(failure);
-        }
-
-        let config = ClientConfig {
-            endpoint: spec.endpoint.clone(),
-            realm: spec.realm.clone(),
-            timeout: spec.timeout,
-            message_bytes: spec.message_bytes,
-            queue: spec.queue,
-        };
-        match time::timeout(Duration::from_secs(2), Client::connect(config)).await {
-            Ok(Ok(client)) => {
-                state.client = Some(client.clone());
-                state.retry = None;
-                Ok(client)
-            }
-            outcome => {
-                let error = match outcome {
-                    Ok(Err(error)) => Failure::from_rpc(error),
-                    Err(_) => OFFLINE,
-                    Ok(Ok(_)) => unreachable!(),
-                };
-                state.retry = Some((Instant::now() + Duration::from_millis(500), error));
-                Err(error)
-            }
-        }
+        true
     }
 
     pub async fn call<T: DeserializeOwned>(
@@ -198,21 +138,11 @@ impl Gateway {
         kwargs: Kwargs,
     ) -> Result<T, Failure> {
         let _slot = self.slots.try_acquire().map_err(|_| BUSY)?;
-        let client = self.connect().await?;
-        let result = client.call(procedure, (Vec::new(), kwargs)).await;
-        let (args, kwargs) = match result {
-            Ok(result) => result,
-            Err(error) => {
-                if matches!(
-                    error.uri.as_str(),
-                    "prg.error.connection_lost" | "prg.error.outcome_unknown"
-                ) && *client.connection_status().borrow() == ConnectionStatus::Disconnected
-                {
-                    return Err(OFFLINE);
-                }
-                return Err(Failure::from_rpc(error));
-            }
-        };
+        let (args, kwargs) = self
+            .router
+            .call(procedure, (Vec::new(), kwargs))
+            .await
+            .map_err(Failure::from_rpc)?;
         if args.len() != 1 || !kwargs.is_empty() {
             return Err(BAD_RESPONSE);
         }
