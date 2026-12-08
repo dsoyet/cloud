@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 function Get-Cloud115Data {
     if (-not $env:LOCALAPPDATA) { throw 'Windows LocalAppData is unavailable.' }
