@@ -18,6 +18,7 @@ export default defineConfig({
       'https://cdnfhnfile.115.com/*',
       'https://cdnfhnfile.115cdn.net/*',
       'https://clouddownload.115.com/*',
+      'https://my.115.com/*',
     ],
   },
   vite: () => ({ build: { target: 'chrome125' } }),

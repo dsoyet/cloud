@@ -107,10 +107,14 @@ function rows(reply: Data, keys: string, limit: number) {
     reply.tasks,
     reply.list,
   ].find(Array.isArray);
-  if (!list) throw failed();
+  const total = { ...reply, ...data };
+  // An empty 115 recycle bin omits the array entirely and returns count = "0".
+  if (!list && total.count !== 0 && total.count !== '0') throw failed();
   return {
-    items: list.slice(0, limit).map((row: unknown) => pick(obj(row), keys)),
-    ...pick({ ...reply, ...data }, 'count total page_count page'),
+    items: (list ?? [])
+      .slice(0, limit)
+      .map((row: unknown) => pick(obj(row), keys)),
+    ...pick(total, 'count total page_count page'),
   };
 }
 
@@ -237,11 +241,15 @@ export async function driveOperation(
   };
 
   switch (method) {
-    case 'account.info':
-      return pick(
-        details(await read('/user/info')),
-        'user_id user_name is_vip vip vip_expire_time vip_expire vip_level',
+    case 'account.info': {
+      // This is the signed-in account summary used by the 115 personal page.
+      const account = details(
+        await read(new URL('https://my.115.com/?ct=ajax&ac=nav')),
       );
+      const summary = pick(account, 'user_id user_name vip expire forever');
+      if (!('user_id' in summary)) throw failed();
+      return summary;
+    }
     case 'storage.info': {
       const data = details(await read('/files/index_info'));
       const space = obj(data.space_info);

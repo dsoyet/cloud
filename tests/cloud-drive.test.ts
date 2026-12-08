@@ -6,6 +6,17 @@ const signal = new AbortController().signal;
 const noPause = async () => {};
 const args = { id: 'file:31', directory_id: 'folder:12' };
 
+test('accepts an empty recycle bin with no entries array', async () => {
+  const output = await driveOperation(
+    'recycle.list',
+    {},
+    signal,
+    async () => Response.json({ state: true, count: '0', rb_pass: 0 }),
+    noPause,
+  );
+  assert.deepEqual(output, { items: [], count: '0' });
+});
+
 test('checks the destination and explicitly retains both items when moving', async () => {
   const calls: string[] = [];
   const result = await driveOperation(

@@ -12,7 +12,7 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-function submit(url) {
+function submit(url, providerId) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(endpoint, 'wamp.2.json');
     let sent = false;
@@ -49,14 +49,23 @@ function submit(url) {
             peer.capabilities?.includes('offline.add') &&
             /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(peer.provider_id),
         );
-        if (peers?.length !== 1)
-          return finish('需要恰好一个已连接且启用离线下载的 115 浏览器。');
+        const target = providerId
+          ? peers?.find((peer) => peer.provider_id === providerId)
+          : peers?.length === 1
+            ? peers[0]
+            : undefined;
+        if (!target)
+          return finish(
+            peers?.length > 1 && !providerId
+              ? '多个 115 浏览器在线。请在扩展选项中填写目标 Provider ID。'
+              : '目标 115 浏览器未连接或不支持离线下载。',
+          );
         socket.send(
           JSON.stringify([
             48,
             2,
             {},
-            'prg.provider.' + peers[0].provider_id + '.offline.add',
+            'prg.provider.' + target.provider_id + '.offline.add',
             [],
             { url },
           ]),
@@ -97,7 +106,8 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
   active = true;
   try {
     await display('正在提交到 115 网盘', '…');
-    await submit(url);
+    const { providerId } = await chrome.storage.local.get('providerId');
+    await submit(url, providerId);
     await display('已提交 115 离线下载', 'OK');
   } catch (error) {
     await display(

@@ -29,6 +29,7 @@ assert.deepEqual(manifest.host_permissions, [
   'https://cdnfhnfile.115.com/*',
   'https://cdnfhnfile.115cdn.net/*',
   'https://clouddownload.115.com/*',
+  'https://my.115.com/*',
 ]);
 assert.equal(manifest.content_scripts[0].world, 'ISOLATED');
 assert.equal(manifest.content_scripts[0].all_frames, true);
