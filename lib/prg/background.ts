@@ -20,11 +20,17 @@ export function startPrg() {
           await browser.alarms.create(alarmName, { periodInMinutes: 0.5 });
         else await browser.alarms.clear(alarmName);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (current !== generation) return;
         void browser.storage.local
           .set({
-            [statusKey]: { state: 'waiting', error: '无法读取 PRG 配置。' },
+            [statusKey]: {
+              state: 'waiting',
+              error:
+                error instanceof Error
+                  ? '无法启动 PRG：' + error.message
+                  : '无法启动 PRG。',
+            },
           })
           .catch(() => {});
       });

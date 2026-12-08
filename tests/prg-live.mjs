@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -31,34 +27,20 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 const server = join(binaries, 'prg-server' + suffix);
 const cli = join(binaries, 'prg-cli' + suffix);
 const run = promisify(execFile);
-const reader = randomBytes(32).toString('hex');
-const provider = randomBytes(32).toString('hex');
-const mcpSecret =
-  process.env.PRG_MCP_LIVE_TEST === '1'
-    ? randomBytes(32).toString('hex')
-    : undefined;
-const temporary = await mkdtemp(join(tmpdir(), 'cloud115-prg-test-'));
+const testMcp = process.env.PRG_MCP_LIVE_TEST === '1';
 let gateway;
 let browser;
 let options;
 let mcp;
 let testConfigured = false;
-const settings = {};
+const settings = {
+  endpoint: 'ws://127.0.0.1:18765/ws',
+  providerId: 'cloud115.cs64',
+};
 let previousSettings;
 let extensionOrigin;
 const providerId = 'cloud115.cs64';
 const procedure = 'prg.provider.' + providerId + '.';
-
-async function unusedPort() {
-  const listener = createServer();
-  listener.listen(0, '127.0.0.1');
-  await once(listener, 'listening');
-  const { port } = listener.address();
-  await new Promise((res, rej) =>
-    listener.close((error) => (error ? rej(error) : res())),
-  );
-  return port;
-}
 
 async function until(check, label, attempts = 50) {
   for (let index = 0; index < attempts; index++) {
@@ -73,16 +55,9 @@ async function until(check, label, attempts = 50) {
   throw new Error(label);
 }
 
-async function command(args, secret = reader, authId = 'local_reader') {
-  const config = {
-    ...process.env,
-    PRG_ENDPOINT: settings.endpoint,
-    PRG_AUTH_ID: authId,
-    PRG_SECRET: secret,
-  };
+async function command(args) {
   try {
     const { stdout } = await run(cli, ['--timeout-ms', '2000', ...args], {
-      env: config,
       windowsHide: true,
     });
     return JSON.parse(stdout);
@@ -96,13 +71,7 @@ async function command(args, secret = reader, authId = 'local_reader') {
 }
 
 function startGateway() {
-  gateway = spawn(server, ['--config', join(temporary, 'gateway.toml')], {
-    env: {
-      ...process.env,
-      PRG_CLOUD115_SECRET: provider,
-      PRG_READER_SECRET: reader,
-      ...(mcpSecret ? { PRG_MCP_SECRET: mcpSecret } : {}),
-    },
+  gateway = spawn(server, [], {
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -204,60 +173,55 @@ try {
   const origin = 'chrome-extension://' + new URL(currentWorker.url()).hostname;
   extensionOrigin = origin;
   await options.waitForURL(origin + '/options.html');
-  const settingsOrigin = await options.locator('#origin').textContent();
-  assert.equal(settingsOrigin, origin);
   await options.waitForFunction(
     () => !document.querySelector('#settings button').disabled,
   );
-  const previous = await options.locator('#enabled').isChecked();
-  const occupied = await options.evaluate(
-    () => !!document.getElementById('secret').value,
-  );
-  assert.equal(
-    previous || occupied,
-    false,
-    'use a development profile without an existing PRG identity',
-  );
-  previousSettings = await options.evaluate(() =>
-    Object.fromEntries(
-      ['endpoint', 'realm', 'providerId', 'hostId', 'authId'].map((field) => [
-        field,
-        document.getElementById(field).value,
-      ]),
-    ),
-  );
-
-  const gatewayPort = await unusedPort();
-  let configFile = await readFile(
-    'resource-gateway/config.example.toml',
-    'utf8',
-  );
-  if (mcpSecret) {
-    configFile +=
-      '\n' +
-      (await readFile(
-        'resource-gateway/config.mcp-consumer.example.toml',
-        'utf8',
-      ));
-  }
-  await writeFile(
-    join(temporary, 'gateway.toml'),
-    configFile
-      .replace('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', origin)
-      .replace('127.0.0.1:18765', '127.0.0.1:' + gatewayPort),
-  );
-  Object.assign(settings, {
-    endpoint: 'ws://127.0.0.1:' + gatewayPort + '/ws',
-    realm: 'prg',
-    providerId,
-    hostId: 'cs64',
-    authId: 'cloud115_cs64',
-    secret: provider,
+  previousSettings = {
+    enabled: await options.locator('#enabled').isChecked(),
+    endpoint: await options.locator('#endpoint').inputValue(),
+    providerId: await options.locator('#providerId').inputValue(),
+  };
+  const stored = await options.evaluate(async () => {
+    const request = indexedDB.open('cloud115-prg');
+    return new Promise((resolve, reject) => {
+      request.onerror = reject;
+      request.onsuccess = () => {
+        const db = request.result;
+        const query = db
+          .transaction('settings')
+          .objectStore('settings')
+          .get('connection');
+        query.onerror = reject;
+        query.onsuccess = () => {
+          resolve({
+            version: db.version,
+            keys: Object.keys(query.result ?? {}).sort(),
+          });
+          db.close();
+        };
+      };
+    });
   });
+  assert.equal(stored.version, 2);
+  if (stored.keys.length)
+    assert.deepEqual(stored.keys, ['enabled', 'endpoint', 'providerId']);
+
+  await assert.rejects(
+    run(cli, ['--timeout-ms', '500', 'ping']),
+    'the Gateway port must be unused',
+  );
   await startGateway();
   testConfigured = true;
   await configure(options, settings, true);
-  const first = await until(onLine, 'initial registration timed out');
+  const first = await until(onLine, 'initial registration timed out').catch(
+    async (error) => {
+      const status = await options.locator('#status').textContent();
+      const recent = await options.locator('#error').textContent();
+      throw new Error(
+        [error.message, status, recent].filter(Boolean).join(' / '),
+      );
+    },
+  );
   assert.equal((await ping()).ok, true);
   const state = await command(['call', procedure + 'status']);
   assert.equal(
@@ -304,32 +268,17 @@ try {
   ]);
   assert.equal(invalid.error, 'wamp.error.invalid_argument');
   assert.equal(await countBrowserReads(currentWorker), oldReads + delta);
-  assert.equal(
-    (await command(['call', 'prg.provider.register'])).error,
-    'wamp.error.not_authorized',
-  );
-  assert.equal(
-    (await command(['ping'], randomBytes(32).toString('hex'))).error,
-    'wamp.error.authentication_failed',
-  );
   console.log(
     JSON.stringify({
-      authenticated: true,
       ping: true,
       login: state.login_state,
       resourceCount: list.resources.length,
       browserDirectoryReads: delta,
-      unauthorizedDenied: true,
     }),
   );
 
-  if (mcpSecret) {
-    mcp = await startMcpProbe(join(binaries, 'prg-mcp' + suffix), {
-      PRG_ENDPOINT: settings.endpoint,
-      PRG_REALM: settings.realm,
-      PRG_MCP_AUTH_ID: 'mcp.chatgpt',
-      PRG_MCP_SECRET: mcpSecret,
-    });
+  if (testMcp) {
+    mcp = await startMcpProbe(join(binaries, 'prg-mcp' + suffix));
     assert.equal((await mcp.call('get_gateway_status')).connected, true);
     assert.ok(
       (await mcp.call('list_providers')).providers.some(
@@ -389,12 +338,6 @@ try {
         'modified_at,name,resource_id,size,type',
       );
     }
-    const denied = await command(
-      ['call', procedure + 'offline.add'],
-      mcpSecret,
-      'mcp.chatgpt',
-    );
-    assert.equal(denied.error, 'wamp.error.not_authorized');
     const browserReads = (await countBrowserReads(currentWorker)) - prior;
     assert.ok(
       browserReads >= 3,
@@ -408,7 +351,6 @@ try {
         nextItems: next.items.length,
         childItems: selected.items.length,
         browserReads,
-        writeDenied: true,
       }),
     );
   }
@@ -542,13 +484,13 @@ try {
         options = await browser.contexts()[0].newPage();
         await options.goto(extensionOrigin + '/options.html');
       }
-      await configure(options, { ...previousSettings, secret: '' }, false);
+      const { enabled, ...fields } = previousSettings;
+      await configure(options, fields, enabled);
     }
   } finally {
     await options?.close().catch(() => {});
     await browser?.close().catch(() => {});
     await mcp?.close();
     await stopGateway();
-    await rm(temporary, { recursive: true, force: true });
   }
 }

@@ -1,37 +1,36 @@
 # Personal Resource Gateway
 
-Phase 2.2 增加独立的 [PRG MCP Server](docs/mcp.md)，提供只读 stdio 工具、独立 Consumer 配置和 Tunnel 部署示例。
+1. 双击 `target/release/prg-server.exe`。
+2. 在 115 浏览器打开 Cloud115 的「PRG 设置」，启用 PRG 并保存。默认地址为 `ws://127.0.0.1:18765/ws`，默认 Provider ID 为 `cloud115.cs64`。
+3. 使用已有的 OpenAI Secure MCP Tunnel，在网页版 ChatGPT 调用该应用的只读工具。Tunnel 负责启动 `prg-mcp.exe`。首次接上已有 Profile 时，将它的 stdio 命令指向发布版 MCP 程序。
 
-从仓库 resource-gateway 目录使用 Rust stable 执行：
+PRG 是单用户、本机运行的实验性软件，不具备多用户安全隔离能力。在开放局域网或公网访问前，需要重新评估认证与授权设计。
+
+## 构建和查询
+
+从本目录运行以下命令。Gateway 默认使用 `127.0.0.1:18765`，Windows 发布版生成在 `target/release`。
 
 ```powershell
-cargo fmt --all --check
-cargo clippy --workspace --locked --all-targets -- -D warnings
-cargo test --workspace --locked
 cargo build --workspace --release --locked
+.\target\release\prg-server.exe
 ```
 
-Windows 常规开发环境使用已配置的 Rust stable 与 MSVC C++ 构建工具，或完整的 MinGW 工具链。Linux/NixOS 可使用本地 GNU Rust 工具链，提交的 Cargo.lock 固定依赖。运行 Gateway 无需 Node、Python、外部 Router 或数据库。
+Gateway 启动后，可在另一个窗口检查状态或分页读取浏览器已登录会话中的 115 目录。
 
-默认配置位置为 Windows %APPDATA%\PersonalResourceGateway\gateway.toml 或 Linux $XDG_CONFIG_HOME/PersonalResourceGateway/gateway.toml（未设置时用 ~/.config）。也可用 --config 或 PRG_CONFIG 指定显式文件。以前台进程启动，日志写到 stderr。长期保留 Windows 本地日志可通过启动器写入 %LOCALAPPDATA%\PersonalResourceGateway\Logs。Linux 可按 XDG 状态目录保存日志。
-
-1. 从 [配置示例](config.example.toml) 创建一份配置。在 115 网盘 Explorer 的 PRG 设置页读取扩展来源，将完整 Origin 写入该配置。
-2. 为 Provider 和 Consumer 分别生成至少 32 字节的随机密钥。通过受保护的启动环境将其分别设为 PRG_CLOUD115_SECRET 和 PRG_READER_SECRET。示例只描述环境变量名。
-3. 运行 prg-server.exe --config <配置路径>。在 PRG 设置页填入本机地址、Realm、Provider 标识 cloud115.cs64、主机 cs64、认证身份 cloud115_cs64 及对应密钥，启用并保存。
-4. 为读取 CLI 的进程设置 PRG_AUTH_ID=local_reader 和 PRG_SECRET（与 Gateway 的 PRG_READER_SECRET 相同）。CLI 全部输出 JSON，订阅输出逐行 JSON。端点和 Realm 也可由 PRG_ENDPOINT、PRG_REALM 调整。
-
-```text
-prg-cli ping
-prg-cli info
-prg-cli provider list
-prg-cli provider describe cloud115.cs64
-prg-cli provider status cloud115.cs64
-prg-cli call prg.provider.cloud115.cs64.ping
-prg-cli call prg.provider.cloud115.cs64.status
-prg-cli call prg.provider.cloud115.cs64.resource.list
-prg-cli subscribe prg.event.provider.online
+```powershell
+.\target\release\prg-cli.exe ping
+.\target\release\prg-cli.exe info
+.\target\release\prg-cli.exe provider list
+.\target\release\prg-cli.exe call prg.provider.cloud115.cs64.resource.list --kwargs '{ "limit": 10 }'
+.\target\release\prg-cli.exe subscribe prg.event.provider.online
 ```
 
-resource.list 的分页参数通过 --kwargs 提供 JSON 对象。Rust 项目通过 prg::client::{Client, ClientConfig} 调用和提供方法、订阅和发布事件。通过 connection_status() 订阅连接变化，使用新的 Client::connect 重连，再恢复本地注册和订阅。
+CLI 的调用结果为 JSON，订阅以逐行 JSON 输出。Rust 项目可用 `Client::connect(ClientConfig::default())`。用 `connection_status()` 观察状态，断线后重新连接并恢复动态注册、订阅。
 
-[架构](docs/architecture.md) · [协议](docs/protocol.md) · [安全](docs/security.md) · [验收](docs/acceptance.md)
+可选 [TOML 示例](config.example.toml) 用于调整运行限额。默认位置为 `%APPDATA%\PersonalResourceGateway\gateway.toml`，也可传 `--config` 指定文件。该文件缺失时使用内置默认值。`--log-level` 设置日志级别。升级时，将旧版含客户端配置的 TOML 移出默认路径，有自定义的运行限额时可按新示例迁入。覆盖解压版扩展后，在扩展管理页重新加载 Cloud115。扩展会在本地删除已保存的旧配置字段。
+
+- [架构](docs/architecture.md)
+- [协议](docs/protocol.md)
+- [本机网络边界](docs/security.md)
+- [MCP 与已有 Tunnel](docs/mcp.md)
+- [CS64 验收与复测](docs/acceptance.md)

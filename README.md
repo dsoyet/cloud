@@ -1,6 +1,16 @@
 # Cloud115
 
-Phase 2.1 的本机资源网关、Rust SDK、CLI 与 Cloud115 Provider 配置见 [Personal Resource Gateway](resource-gateway/README.md)。
+## 115 网盘接入 ChatGPT
+
+1. 双击 `resource-gateway/target/release/prg-server.exe`。
+2. 打开 115 浏览器，在 Cloud115 的「PRG 设置」勾选启用并保存。地址与 Provider ID 可使用默认值。
+3. 使用已有的 OpenAI Secure MCP Tunnel。它会启动 `prg-mcp.exe`，随后即可在网页版 ChatGPT 调用已连接应用的只读工具。
+
+首次从源码构建、配置已有 Tunnel 或使用 CLI，见 [Personal Resource Gateway](resource-gateway/README.md)。
+
+PRG 是单用户、本机运行的实验性软件，不具备多用户安全隔离能力。在开放局域网或公网访问前，需要重新评估认证与授权设计。
+
+## Explorer 界面
 
 在 Windows 上以 115 浏览器 App Mode 运行网盘。Explorer 视图提供缩略图、目录树、分页和全屏图库。使用「115 官方界面」可继续使用原生文件管理、上传、下载和播放入口。
 

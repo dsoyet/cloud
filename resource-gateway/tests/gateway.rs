@@ -17,15 +17,11 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-const MOCK_SECRET: &str = "fixture-mock-one-abcdefghijklmnopqrstuvwxyz";
-const READ_SECRET: &str = "fixture-reader-two-abcdefghijklmnopqrstuvwxyz";
-const HIDDEN_SECRET: &str = "fixture-hidden-three-abcdefghijklmnopqrstuvwxyz";
 const MOCK: &str = "prg.provider.mock.local.echo";
 
 fn fixture() -> Config {
     toml::from_str(
         r#"
-bind = "127.0.0.1:0"
 [limits]
 concurrent_calls = 2
 message_bytes = 4096
@@ -33,29 +29,6 @@ call_ms = 1000
 handshake_ms = 500
 heartbeat_ms = 500
 
-[clients.mock]
-connect = true
-native = true
-secret_env = "PRG_TEST_MOCK"
-provider_id = "mock.local"
-call = ["prg.system.ping", "prg.provider.register"]
-register = ["prg.provider.mock.local.*"]
-publish = ["prg.event.provider.mock.local.*"]
-
-[clients.reader]
-connect = true
-native = true
-secret_env = "PRG_TEST_READER"
-see = ["mock.local"]
-call = ["prg.system.*", "prg.provider.*"]
-subscribe = ["prg.event.provider.*"]
-
-[clients.hidden]
-connect = true
-native = true
-secret_env = "PRG_TEST_HIDDEN"
-call = ["prg.provider.list", "prg.provider.register", "prg.provider.describe"]
-subscribe = ["prg.event.provider.online"]
 "#,
     )
     .unwrap()
@@ -92,21 +65,17 @@ async fn launch(
     (address, stop, task)
 }
 
-async fn peer(address: &str, authid: &str, secret: &str) -> Client {
-    let mut config = ClientConfig::local(authid, secret);
-    config.endpoint = address.into();
-    config.timeout = Duration::from_secs(3);
+async fn peer(address: &str) -> Client {
+    let config = ClientConfig {
+        endpoint: address.into(),
+        timeout: Duration::from_secs(3),
+        ..Default::default()
+    };
     Client::connect(config).await.unwrap()
 }
 
 #[test]
 fn gateway_round_trip() {
-    // These environment variables are written once before this integration test starts async work.
-    unsafe {
-        std::env::set_var("PRG_TEST_MOCK", MOCK_SECRET);
-        std::env::set_var("PRG_TEST_READER", READ_SECRET);
-        std::env::set_var("PRG_TEST_HIDDEN", HIDDEN_SECRET);
-    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -131,15 +100,30 @@ async fn scenario() {
         matches!(connect_async(invalid).await, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 403)
     );
 
-    let mut wrong = ClientConfig::local("reader", MOCK_SECRET);
-    wrong.endpoint = address.clone();
-    let Err(error) = Client::connect(wrong).await else {
-        panic!("bad credentials accepted")
-    };
-    assert_eq!(error.uri, "wamp.error.authentication_failed");
-    let reader = peer(&address, "reader", READ_SECRET).await;
-    let provider = peer(&address, "mock", MOCK_SECRET).await;
-    let hidden = peer(&address, "hidden", HIDDEN_SECRET).await;
+    let mut extension = address.as_str().into_client_request().unwrap();
+    extension.headers_mut().insert(
+        "Origin",
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+            .parse()
+            .unwrap(),
+    );
+    extension
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", "wamp.2.json".parse().unwrap());
+    let (mut socket, _) = connect_async(extension).await.unwrap();
+    socket
+        .send(Message::Text(r#"[1,"prg",{"roles":{"caller":{}}}]"#.into()))
+        .await
+        .unwrap();
+    let welcome: Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(welcome[0], 2);
+    assert!(welcome[1].as_u64().is_some_and(|session| session > 0));
+    socket.close(None).await.unwrap();
+
+    let reader = peer(&address).await;
+    let provider = peer(&address).await;
+    let observer = peer(&address).await;
     let mut online = reader.subscribe("prg.event.provider.online").await.unwrap();
     let mut offline = reader
         .subscribe("prg.event.provider.offline")
@@ -149,7 +133,10 @@ async fn scenario() {
         .subscribe("prg.event.provider.updated")
         .await
         .unwrap();
-    let mut invisible = hidden.subscribe("prg.event.provider.online").await.unwrap();
+    let mut observed = observer
+        .subscribe("prg.event.provider.online")
+        .await
+        .unwrap();
     let mut business = reader
         .subscribe("prg.event.provider.mock.local.changed")
         .await
@@ -175,32 +162,12 @@ async fn scenario() {
         "prg.error.provider_offline"
     );
     assert_eq!(
-        reader
-            .register(MOCK, |args| async { Ok(args) })
-            .await
-            .unwrap_err()
-            .uri,
-        "wamp.error.not_authorized"
-    );
-    assert_eq!(
-        hidden
-            .call("prg.provider.register", metadata())
-            .await
-            .unwrap_err()
-            .uri,
-        "wamp.error.not_authorized"
-    );
-    assert_eq!(
-        hidden.call(MOCK, Default::default()).await.unwrap_err().uri,
-        "wamp.error.not_authorized"
-    );
-    assert_eq!(
         provider
-            .register("prg.provider.other.echo", |args| async { Ok(args) })
+            .register("prg.system.ping", |args| async { Ok(args) })
             .await
             .unwrap_err()
             .uri,
-        "wamp.error.not_authorized"
+        "wamp.error.procedure_already_exists"
     );
     assert_eq!(
         provider
@@ -208,7 +175,7 @@ async fn scenario() {
             .await
             .unwrap_err()
             .uri,
-        "wamp.error.not_authorized"
+        "wamp.error.invalid_uri"
     );
     assert_eq!(
         provider
@@ -218,19 +185,6 @@ async fn scenario() {
             .uri,
         "wamp.error.invalid_uri"
     );
-    let mut wrong_provider = metadata();
-    wrong_provider
-        .1
-        .insert("provider_id".into(), json!("other.local"));
-    assert_eq!(
-        provider
-            .call("prg.provider.register", wrong_provider)
-            .await
-            .unwrap_err()
-            .uri,
-        "wamp.error.not_authorized"
-    );
-
     let registration = provider
         .register(MOCK, |args| async { Ok(args) })
         .await
@@ -243,10 +197,17 @@ async fn scenario() {
         online.events.recv().await.unwrap().0[0]["provider_id"],
         "mock.local"
     );
-    assert!(
-        timeout(Duration::from_millis(100), invisible.events.recv())
+    assert_eq!(
+        observed.events.recv().await.unwrap().0[0]["provider_id"],
+        "mock.local"
+    );
+    assert_eq!(
+        observer
+            .call("prg.provider.register", metadata())
             .await
-            .is_err()
+            .unwrap_err()
+            .uri,
+        "prg.error.provider_already_online"
     );
     provider
         .call("prg.provider.register", metadata())
@@ -268,23 +229,12 @@ async fn scenario() {
         "mock.local"
     );
     assert_eq!(
-        hidden
+        observer
             .call("prg.provider.list", Default::default())
             .await
             .unwrap()
-            .0[0]["providers"],
-        json!([])
-    );
-    assert_eq!(
-        hidden
-            .call(
-                "prg.provider.describe",
-                kwargs(json!({"provider_id":"mock.local"}))
-            )
-            .await
-            .unwrap_err()
-            .uri,
-        "wamp.error.not_authorized"
+            .0[0]["providers"][0]["provider_id"],
+        "mock.local"
     );
 
     let (a, b) = tokio::join!(
@@ -363,7 +313,7 @@ async fn scenario() {
         Some(Ok(Message::Close(_))) | Some(Err(_)) | None
     ));
 
-    let again = peer(&address, "mock", MOCK_SECRET).await;
+    let again = peer(&address).await;
     again
         .register(MOCK, |args| async { Ok(args) })
         .await
@@ -388,7 +338,7 @@ async fn scenario() {
         .await
         .unwrap();
     let (address, stop, server) = launch(TcpListener::bind(bind).await.unwrap()).await;
-    let fresh = peer(&address, "reader", READ_SECRET).await;
+    let fresh = peer(&address).await;
     assert_eq!(
         fresh
             .call("prg.provider.list", Default::default())

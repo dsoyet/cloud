@@ -21,18 +21,6 @@ function numberId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-async function sign(secret: string, challenge: string) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const data = await crypto.subtle.sign('HMAC', key, encoder.encode(challenge));
-  return btoa(String.fromCharCode(...new Uint8Array(data)));
-}
-
 export function createConnection(
   version: string,
   report: (state: ConnectionState) => void,
@@ -150,7 +138,7 @@ export function createConnection(
               instance_id: instance,
               provider_type: 'cloud115',
               display_name: '115 Cloud Drive',
-              host_id: cfg.hostId,
+              host_id: cfg.providerId.split('.').at(-1),
               version,
               protocol_version: protocolVersion,
               capabilities,
@@ -170,46 +158,18 @@ export function createConnection(
 
     async function process(frame: Wire) {
       const kind = frame[0];
-      if (kind === 3) return end('Gateway 拒绝建立会话，请检查认证配置');
+      if (kind === 3) return end('Gateway 拒绝建立会话');
       if (kind === 6) {
         send([6, {}, 'wamp.close.goodbye_and_out']);
         return end('Gateway 已关闭会话');
       }
-      if (phase === 'hello' && kind === 4) {
-        const extra = frame[2];
-        if (
-          frame[1] !== 'wampcra' ||
-          !dict(extra) ||
-          typeof extra.challenge !== 'string' ||
-          extra.challenge.length > 8192
-        )
-          return end('Gateway 认证挑战无效');
-        const claims: unknown = JSON.parse(extra.challenge);
-        if (
-          !dict(claims) ||
-          claims.authid !== cfg.authId ||
-          claims.authmethod !== 'wampcra' ||
-          !numberId(claims.session)
-        )
-          return end('Gateway 认证身份不匹配');
-        phase = 'auth';
-        send([5, await sign(cfg.secret, extra.challenge), {}]);
-        return;
-      }
-      if (phase === 'auth' && kind === 2) {
-        const details = frame[2];
-        if (
-          !dict(details) ||
-          details.authid !== cfg.authId ||
-          details.authmethod !== 'wampcra'
-        )
-          return end('Gateway 会话身份不匹配');
+      if (phase === 'hello') {
+        if (kind !== 2 || !numberId(frame[1]) || !dict(frame[2]))
+          return end('Gateway 会话响应无效');
         phase = 'register';
         announce();
         return;
       }
-      if (phase === 'hello' || phase === 'auth')
-        return end('Gateway 会话响应无效');
       if (kind === 68 && numberId(frame[1]) && numberId(frame[2])) {
         const invocation = frame[1];
         const method = methods.get(frame[2]);
@@ -279,11 +239,9 @@ export function createConnection(
       if (socket.protocol !== protocol) return end('Gateway 未协商 WAMP JSON');
       send([
         1,
-        cfg.realm,
+        'prg',
         {
           roles: { caller: {}, callee: {}, publisher: {}, subscriber: {} },
-          authid: cfg.authId,
-          authmethods: ['wampcra'],
         },
       ]);
     };
@@ -304,7 +262,7 @@ export function createConnection(
       }
     };
     socket.onerror = () => {
-      error = '无法连接 Gateway，请检查地址和浏览器来源授权';
+      error = '无法连接 Gateway，请检查 Gateway 是否已启动及地址是否正确';
     };
     socket.onclose = () => end(error);
   }

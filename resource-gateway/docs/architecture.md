@@ -1,17 +1,19 @@
-# PRG 2.1 架构
+# PRG 架构
 
-Rust workspace 使用一个包，提供通用路由库、异步客户端 SDK、prg-server 与 prg-cli。网关没有供应商适配代码或上游 HTTP 客户端。仅通过 WAMP Dealer 路由调用、通过 Broker 转发事件，使用内存记录身份、会话、注册、订阅和进行中的调用。
+```mermaid
+flowchart LR
+    Web["ChatGPT 网页"] <--> Tunnel["现有 OpenAI Secure MCP Tunnel"]
+    Tunnel <-->|stdio| MCP["prg-mcp"]
+    MCP <-->|本机 WAMP| Gateway["PRG Gateway"]
+    CLI["Rust SDK / CLI"] <-->|本机 WAMP| Gateway
+    Gateway <-->|本机 WAMP| Extension["Cloud115 Service Worker"]
+    Extension <-->|115 原生登录会话| Drive["115 网盘"]
+```
 
-Cloud115 将 WAMP 连接放在 MV3 Service Worker。浏览器 Provider 复用 UI 的限速目录服务，只将资源元数据返回给网关。在扩展选项页启用连接，授权内容与正式的 115 登录独立。关闭网盘标签页仍可使用该浏览器进程内的后台 Provider。浏览器进程退出后，路由清理会话。浏览器启动、重连和网关重启后，Provider 恢复方法、登记和预先配置的订阅。每次重连建立新 Session 和 instance_id，发送中的业务调用不重放。
+- Gateway 是 WAMP Basic Profile 的 Router，同时提供 RPC 路由和 PubSub。每个 WebSocket 连接对应一个匿名 Session。动态注册、订阅和 Provider 元数据随连接释放。
+- Provider ID 是路由和发现用的业务标识，Instance ID 标识一次上线，Session ID 是网关为连接分配的标识。同一时刻同名 Provider 只能登记一次。
+- Cloud115 Service Worker 建立连接并发布三个功能方法。Worker 复用已通过浏览器登录的 115 会话，用扩展内现有业务逻辑读取目录。
+- Rust SDK 复用同一连接并关联并发调用的结果。Cloud115 会自动重连并重新登记，MCP 会在后续调用时重建连接。
+- MCP 由 Tunnel 通过 stdio 启动，只有四个只读工具。响应使用明确的字段白名单和分页预算。
 
-## 库选型
-
-- battler-wamp 0.6.1 提供 Dealer、Broker 及策略扩展。该版 RealmAuthConfig 公开支持的认证与 AutobahnJS 可直接互通的 WAMP-CRA 不一致，且该版 Rust Peer 用无界 mpsc 暂存调用响应。将认证和队列需求作为选型门槛，使用 tokio-tungstenite 实现项目所需的标准 WAMP v2 JSON 消息及 WAMP-CRA。参考 [battler-wamp 文档](https://docs.rs/battler-wamp/0.6.1/battler_wamp/) 和 [0.6.1 源码](https://docs.rs/crate/battler-wamp/0.6.1/source/)。
-- AutobahnJS 支持 WAMP-CRA，可作为另一端的互通客户端。扩展需要的协议范围较小，使用 Service Worker 原生 WebSocket 和 Web Crypto，无运行时 JavaScript 第三方库或远程脚本。参考 [AutobahnJS 协议参考](https://github.com/crossbario/autobahn-js/blob/master/docs/reference.md)。
-- 115 实际内核为 Chromium 125。Chrome 116 起，活跃的 WebSocket 可延长扩展 Service Worker 的生命周期。正常连接每 8 秒一次 WAMP 心跳。失败后以带抖动的指数退避重连，最多约 20 秒；0.5 分钟的 Alarm 在休眠后唤醒 Worker。系统休眠、用户退出浏览器和扩展停用仍会结束连接。参考 [Chrome 扩展 WebSocket 生命周期](https://developer.chrome.com/docs/extensions/how-to/web-platform/websockets)。
-
-二进制数据、HTTP Range 和 WebDAV 后续独立设计。后续数据连接可以绑定经认证的 Provider 与当前 Session。
-
-## Phase 2.2 的 MCP 适配
-
-独立的 prg-mcp 进程使用官方 rmcp 3.12.1，作为受限 Consumer 通过现有 SDK 调用 Gateway。MCP 暴露四个固定的只读工具。Gateway 和浏览器 Provider 沿用 Phase 2.1 协议，后续接入 Tunnel 使用 MCP stdio 边界。数据面仍独立设计。详见 [MCP 接入](mcp.md)。
+Gateway 与浏览器扩展之间通过本机回环连接。115 官方登录及现有 OpenAI Tunnel 的接入认证属于各自的系统。详见 [本机网络边界](security.md)。

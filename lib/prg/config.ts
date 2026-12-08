@@ -1,21 +1,13 @@
 export interface PrgConfig {
   enabled: boolean;
   endpoint: string;
-  realm: string;
   providerId: string;
-  hostId: string;
-  authId: string;
-  secret: string;
 }
 
 export const defaults: PrgConfig = {
   enabled: false,
   endpoint: 'ws://127.0.0.1:18765/ws',
-  realm: 'prg',
-  providerId: '',
-  hostId: '',
-  authId: '',
-  secret: '',
+  providerId: 'cloud115.cs64',
 };
 
 export const statusKey = 'prgConnection';
@@ -31,13 +23,17 @@ export function validConfig(config: PrgConfig) {
     !!port &&
     Number(port[1]) > 0 &&
     Number(port[1]) <= 65535 &&
-    validUri(config.realm) &&
     config.providerId.length <= 130 &&
-    validUri(config.providerId) &&
-    validUri(config.hostId) &&
-    validUri(config.authId) &&
-    /^[\x21-\x7e]{32,256}$/.test(config.secret)
+    validUri(config.providerId)
   );
+}
+
+function connectionSettings(value?: Partial<PrgConfig>): PrgConfig {
+  return {
+    enabled: value?.enabled === true,
+    endpoint: value?.endpoint || defaults.endpoint,
+    providerId: value?.providerId || defaults.providerId,
+  };
 }
 
 // Extension-origin IndexedDB is shared by options and the service worker.
@@ -47,8 +43,19 @@ async function settings<T>(
   operation: (store: IDBObjectStore) => IDBRequest<T>,
 ) {
   return new Promise<T>((resolve, reject) => {
-    const open = indexedDB.open('cloud115-prg', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('settings');
+    const open = indexedDB.open('cloud115-prg', 2);
+    open.onupgradeneeded = ({ oldVersion }) => {
+      if (oldVersion === 0) {
+        open.result.createObjectStore('settings');
+        return;
+      }
+      const store = open.transaction!.objectStore('settings');
+      const previous = store.get('connection');
+      previous.onsuccess = () => {
+        if (previous.result)
+          store.put(connectionSettings(previous.result), 'connection');
+      };
+    };
     open.onerror = () => reject(new Error('无法打开 PRG 配置。'));
     open.onsuccess = () => {
       const db = open.result;
@@ -67,14 +74,14 @@ async function settings<T>(
 }
 
 export async function loadConfig(): Promise<PrgConfig> {
-  return {
-    ...defaults,
-    ...(await settings('readonly', (store) => store.get('connection'))),
-  };
+  return connectionSettings(
+    await settings('readonly', (store) => store.get('connection')),
+  );
 }
 
 export async function saveConfig(config: PrgConfig) {
-  if (config.enabled && !validConfig(config))
-    throw new Error('请检查本机 WebSocket 地址、标识和认证密钥。');
-  await settings('readwrite', (store) => store.put(config, 'connection'));
+  const next = connectionSettings(config);
+  if (!validConfig(next))
+    throw new Error('请检查本机 WebSocket 地址和 Provider 标识。');
+  await settings('readwrite', (store) => store.put(next, 'connection'));
 }

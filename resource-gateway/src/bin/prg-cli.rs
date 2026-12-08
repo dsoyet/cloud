@@ -4,7 +4,7 @@ use prg::{
     protocol::Kwargs,
 };
 use serde_json::{Value, json};
-use std::{env, time::Duration};
+use std::time::Duration;
 
 #[derive(Parser)]
 struct Options {
@@ -12,8 +12,6 @@ struct Options {
     endpoint: String,
     #[arg(long, env = "PRG_REALM", default_value = "prg")]
     realm: String,
-    #[arg(long, env = "PRG_AUTH_ID")]
-    auth_id: String,
     #[arg(long, default_value_t = 15_000)]
     timeout_ms: u64,
     #[command(subcommand)]
@@ -54,11 +52,12 @@ async fn main() {
 }
 
 async fn run(opts: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let secret = env::var("PRG_SECRET").map_err(|_| "PRG_SECRET is required")?;
-    let mut config = ClientConfig::local(opts.auth_id, secret);
-    config.endpoint = opts.endpoint;
-    config.realm = opts.realm;
-    config.timeout = Duration::from_millis(opts.timeout_ms);
+    let config = ClientConfig {
+        endpoint: opts.endpoint,
+        realm: opts.realm,
+        timeout: Duration::from_millis(opts.timeout_ms),
+        ..Default::default()
+    };
     let client = Client::connect(config).await?;
     let (procedure, kwargs) = match opts.command {
         Command::Ping => ("prg.system.ping".into(), Kwargs::new()),

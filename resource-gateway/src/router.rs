@@ -1,8 +1,8 @@
 use crate::{
-    config::{Config, Identity, allows, inside},
+    config::{Config, valid_origin},
     protocol::{
-        self, AUTH_METHOD, Message as Frame, Provider, SUBPROTOCOL, extend_payload, frame, id,
-        payload, string, valid_uri,
+        self, Message as Frame, Provider, SUBPROTOCOL, extend_payload, frame, id, payload, string,
+        valid_uri,
     },
 };
 use futures_util::{SinkExt, StreamExt};
@@ -30,7 +30,6 @@ use tokio_tungstenite::{
     },
 };
 
-const DENIED: &str = "wamp.error.not_authorized";
 const INVALID: &str = "wamp.error.invalid_argument";
 const OFFLINE: &str = "prg.error.provider_offline";
 const CLOSED: &str = "prg.error.connection_lost";
@@ -39,7 +38,6 @@ const BUSY: &str = "prg.error.resource_limit";
 const TIMEOUT: &str = "prg.error.timeout";
 
 struct Session {
-    identity: Identity,
     output: mpsc::Sender<Frame>,
     close: watch::Sender<bool>,
     resources: usize,
@@ -155,61 +153,35 @@ impl State {
                 self.error(call.caller, 48, call.request, UNKNOWN);
             }
         }
-        let provider = self
+        let providers: Vec<_> = self
             .providers
             .iter()
-            .find_map(|(name, (owner, _))| (*owner == session).then(|| name.clone()));
-        if let Some(name) = provider {
+            .filter(|(_, (owner, _))| *owner == session)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in providers {
             self.providers.remove(&name);
-            self.lifecycle("offline", &name, json!({"provider_id": name}));
+            self.lifecycle("offline", json!({"provider_id": name}));
         }
     }
 
-    fn lifecycle(&mut self, event: &str, provider: &str, value: Value) {
+    fn lifecycle(&mut self, event: &str, value: Value) {
         let publication = self.allocate();
         self.broadcast(
             &format!("prg.event.provider.{event}"),
             publication,
-            Some(provider),
             (vec![value], Default::default()),
         );
     }
 
-    fn broadcast(
-        &self,
-        topic: &str,
-        publication: u64,
-        provider: Option<&str>,
-        args: protocol::Payload,
-    ) {
+    fn broadcast(&self, topic: &str, publication: u64, args: protocol::Payload) {
         for (&sub_id, sub) in &self.subscriptions {
-            if sub.topic == topic
-                && self
-                    .sessions
-                    .get(&sub.owner)
-                    .is_some_and(|session| provider.is_none_or(|name| session.identity.sees(name)))
-            {
+            if sub.topic == topic {
                 let mut event = frame(json!([36, sub_id, publication, {}]));
                 extend_payload(&mut event, args.clone());
                 self.deliver(sub.owner, event);
             }
         }
-    }
-
-    fn provider_for_uri(&self, uri: &str, event: bool) -> Option<&str> {
-        self.config
-            .clients
-            .values()
-            .filter_map(|identity| identity.provider_id.as_deref())
-            .find(|provider| {
-                inside(
-                    uri,
-                    &format!(
-                        "prg.{}provider.{provider}",
-                        if event { "event." } else { "" }
-                    ),
-                )
-            })
     }
 
     fn builtin(
@@ -218,45 +190,42 @@ impl State {
         uri: &str,
         (args, kwargs): protocol::Payload,
     ) -> Option<Result<Value, &'static str>> {
-        let identity = self.sessions.get(&owner)?.identity.clone();
         let empty = args.is_empty() && kwargs.is_empty();
         Some(match uri {
             "prg.system.ping" if empty => Ok(json!({"ok":true})),
             "prg.system.info" if empty => Ok(json!({
                 "version": env!("CARGO_PKG_VERSION"), "protocol_version": protocol::VERSION,
                 "uptime_seconds": self.started.elapsed().as_secs(),
-                "capabilities": ["dealer","broker","wamp.2.json","wampcra"]
+                "capabilities": ["dealer","broker","wamp.2.json"]
             })),
             "prg.provider.register" if args.is_empty() => (|| {
-                let permitted = identity.provider_id.as_deref().ok_or(DENIED)?;
                 let provider: Provider =
                     serde_json::from_value(kwargs.into()).map_err(|_| INVALID)?;
-                if provider.provider_id != permitted {
-                    return Err(DENIED);
-                }
                 if !provider.valid() {
                     return Err(INVALID);
                 }
-                let event = match self.providers.get(permitted) {
+                let name = provider.provider_id.clone();
+                let event = match self.providers.get(&name) {
                     Some((previous, _)) if *previous != owner => {
                         return Err("prg.error.provider_already_online");
                     }
                     Some(_) => "updated",
-                    None => "online",
+                    None => {
+                        let session = self.sessions.get_mut(&owner).expect("owner present");
+                        if session.resources >= self.config.limits.session_resources {
+                            return Err(BUSY);
+                        }
+                        session.resources += 1;
+                        "online"
+                    }
                 };
-                let body = json!({"provider_id": permitted, "provider": provider});
-                self.providers
-                    .insert(permitted.to_owned(), (owner, provider));
-                self.lifecycle(event, permitted, body);
+                let body = json!({"provider_id": name, "provider": provider});
+                self.providers.insert(name, (owner, provider));
+                self.lifecycle(event, body);
                 Ok(json!({"online": true}))
             })(),
             "prg.provider.list" if empty => {
-                let mut providers: Vec<_> = self
-                    .providers
-                    .values()
-                    .map(|(_, p)| p)
-                    .filter(|p| identity.sees(&p.provider_id))
-                    .collect();
+                let mut providers: Vec<_> = self.providers.values().map(|(_, p)| p).collect();
                 providers.sort_unstable_by(|a, b| a.provider_id.cmp(&b.provider_id));
                 Ok(json!({"providers": providers}))
             }
@@ -269,9 +238,6 @@ impl State {
                         .and_then(Value::as_str)
                         .filter(|name| valid_uri(name))
                         .ok_or(INVALID)?;
-                    if !identity.sees(name) {
-                        return Err(DENIED);
-                    }
                     if uri.ends_with(".status") {
                         Ok(
                             json!({"provider_id": name, "online": self.providers.contains_key(name)}),
@@ -309,9 +275,17 @@ impl State {
             return;
         }
         let Some(registration) = self.registrations.get(uri) else {
-            let error = match self.provider_for_uri(uri, false) {
-                Some(provider) if !self.providers.contains_key(provider) => OFFLINE,
-                _ => "wamp.error.no_such_procedure",
+            let known_online = uri.strip_prefix("prg.provider.").map(|method| {
+                self.providers.keys().any(|name| {
+                    method
+                        .strip_prefix(name)
+                        .is_some_and(|suffix| suffix.starts_with('.'))
+                })
+            });
+            let error = if known_online == Some(false) {
+                OFFLINE
+            } else {
+                "wamp.error.no_such_procedure"
             };
             self.error(owner, 48, request, error);
             return;
@@ -321,14 +295,6 @@ impl State {
             return;
         }
         let (callee, reg_id) = (registration.owner, registration.id);
-        if !self
-            .provider_for_uri(uri, false)
-            .and_then(|provider| self.providers.get(provider))
-            .is_some_and(|(session, _)| *session == callee)
-        {
-            self.error(owner, 48, request, OFFLINE);
-            return;
-        }
         let invocation = self.allocate();
         let mut message = frame(json!([68, invocation, reg_id, {}]));
         extend_payload(&mut message, args);
@@ -405,7 +371,6 @@ impl State {
         let Some(request) = id(message, 1) else {
             return false;
         };
-        let identity = self.sessions[&owner].identity.clone();
         if kind == 66 || kind == 34 {
             let Some(resource) = id(message, 2).filter(|_| message.len() == 3) else {
                 self.error(owner, kind, request, INVALID);
@@ -461,37 +426,20 @@ impl State {
             self.error(owner, kind, request, "wamp.error.option_not_allowed");
             return true;
         }
-        let own_provider = identity.provider_id.as_deref();
-        let owns_rpc =
-            own_provider.is_some_and(|provider| inside(uri, &format!("prg.provider.{provider}")));
-        let owns_event = own_provider
-            .is_some_and(|provider| inside(uri, &format!("prg.event.provider.{provider}")));
-        let builtin_event = matches!(
-            uri,
-            "prg.event.provider.online"
-                | "prg.event.provider.offline"
-                | "prg.event.provider.updated"
-        );
-        let permitted = match kind {
-            48 => {
-                allows(&identity.call, uri)
-                    && self
-                        .provider_for_uri(uri, false)
-                        .is_none_or(|name| identity.sees(name))
-            }
-            64 => allows(&identity.register, uri) && owns_rpc && !is_builtin(uri),
-            32 => {
-                allows(&identity.subscribe, uri)
-                    && (builtin_event
-                        || self
-                            .provider_for_uri(uri, true)
-                            .is_some_and(|name| identity.sees(name)))
-            }
-            16 => allows(&identity.publish, uri) && owns_event && !builtin_event,
-            _ => return false,
-        };
-        if !permitted {
-            self.error(owner, kind, request, DENIED);
+        // Internal URIs are reserved to prevent collisions with built-in behavior.
+        if kind == 64 && is_builtin(uri) {
+            self.error(owner, kind, request, "wamp.error.procedure_already_exists");
+            return true;
+        }
+        if kind == 16
+            && matches!(
+                uri,
+                "prg.event.provider.online"
+                    | "prg.event.provider.offline"
+                    | "prg.event.provider.updated"
+            )
+        {
+            self.error(owner, kind, request, "wamp.error.invalid_uri");
             return true;
         }
         match kind {
@@ -507,7 +455,7 @@ impl State {
                     if options.get("acknowledge").and_then(Value::as_bool) == Some(true) {
                         self.send(owner, json!([17, request, publication]));
                     }
-                    self.broadcast(uri, publication, own_provider, args);
+                    self.broadcast(uri, publication, args);
                 }
             }
             64 | 32 => {
@@ -576,7 +524,6 @@ fn is_builtin(uri: &str) -> bool {
 
 struct Gateway {
     config: Config,
-    secrets: HashMap<String, String>,
     state: Mutex<State>,
 }
 
@@ -591,17 +538,14 @@ pub async fn serve(
     config: Config,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let secrets = config.load_secrets().map_err(io::Error::other)?;
-    if listener.local_addr()?.ip() != config.bind.ip() {
-        return Err(io::Error::other(
-            "listener must bind configured loopback address",
-        ));
+    config.validate().map_err(io::Error::other)?;
+    if listener.local_addr()?.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err(io::Error::other("listener must bind 127.0.0.1"));
     }
     let slots = Arc::new(Semaphore::new(config.limits.connections));
     let gateway = Arc::new(Gateway {
         state: Mutex::new(State::new(config.clone())),
         config,
-        secrets,
     });
     let (stop, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
@@ -655,7 +599,6 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
         .write_buffer_size(0)
         .max_write_buffer_size(limits.message_bytes * 2);
     let handshake = async {
-        let mut origin = None;
         let socket = accept_hdr_async_with_config(
             stream,
             |request: &Request, mut response: Response| {
@@ -663,23 +606,8 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
                     return Err(refuse(StatusCode::NOT_FOUND));
                 }
                 let mut origins = request.headers().get_all(header::ORIGIN).iter();
-                if let Some(value) = origins.next() {
-                    let value = value.to_str().map_err(|_| refuse(StatusCode::FORBIDDEN))?;
-                    if origins.next().is_some()
-                        || !gate
-                            .config
-                            .clients
-                            .values()
-                            .any(|identity| identity.accepts(Some(value)))
-                    {
-                        return Err(refuse(StatusCode::FORBIDDEN));
-                    }
-                    origin = Some(value.to_owned());
-                } else if !gate
-                    .config
-                    .clients
-                    .values()
-                    .any(|identity| identity.accepts(None))
+                if let Some(value) = origins.next()
+                    && (origins.next().is_some() || !value.to_str().is_ok_and(valid_origin))
                 {
                     return Err(refuse(StatusCode::FORBIDDEN));
                 }
@@ -705,13 +633,13 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
         )
         .await
         .ok()?;
-        authenticate(socket, &gate, origin.as_deref()).await
+        join(socket, &gate).await
     };
-    let authenticated = tokio::select! {
+    let joined = tokio::select! {
         value = time::timeout(Duration::from_millis(limits.handshake_ms), handshake) => value.ok().flatten(),
         _ = stopping.changed() => None,
     };
-    let Some((mut socket, session, identity)) = authenticated else {
+    let Some((mut socket, session)) = joined else {
         return;
     };
     let (output, mut messages) = mpsc::channel(limits.queue);
@@ -719,7 +647,6 @@ async fn connection(stream: TcpStream, gate: Arc<Gateway>, mut stopping: watch::
     gate.state().sessions.insert(
         session,
         Session {
-            identity,
             output,
             close,
             resources: 0,
@@ -815,14 +742,15 @@ async fn read(socket: &mut WebSocketStream<TcpStream>) -> Option<Frame> {
     None
 }
 
-async fn authenticate(
+async fn join(
     mut socket: WebSocketStream<TcpStream>,
     gate: &Gateway,
-    origin: Option<&str>,
-) -> Option<(WebSocketStream<TcpStream>, u64, Identity)> {
+) -> Option<(WebSocketStream<TcpStream>, u64)> {
     let hello = read(&mut socket).await?;
-    let details = hello.get(2).and_then(Value::as_object)?;
-    if hello.len() != 3 || hello.first().and_then(Value::as_u64) != Some(1) {
+    if hello.len() != 3
+        || hello.first().and_then(Value::as_u64) != Some(1)
+        || hello[2].as_object().is_none()
+    {
         return None;
     }
     if string(&hello, 1) != Some(gate.config.realm.as_str()) {
@@ -833,65 +761,14 @@ async fn authenticate(
         .await;
         return None;
     }
-    let name = details.get("authid").and_then(Value::as_str).unwrap_or("");
-    let identity = gate
-        .config
-        .clients
-        .get(name)
-        .filter(|identity| identity.accepts(origin));
-    if identity.is_none()
-        || !details
-            .get("authmethods")
-            .and_then(Value::as_array)
-            .is_some_and(|methods| {
-                methods
-                    .iter()
-                    .any(|method| method.as_str() == Some(AUTH_METHOD))
-            })
-    {
-        send(
-            &mut socket,
-            frame(json!([3, {}, "wamp.error.authentication_failed"])),
-        )
-        .await;
-        return None;
-    }
     let session = gate.state().allocate();
-    let challenge = json!({
-        "authid": name, "authrole": if identity?.provider_id.is_some() { "provider" } else { "consumer" },
-        "authmethod": AUTH_METHOD, "authprovider": "static", "session": session,
-        "timestamp": ::time::OffsetDateTime::now_utc().format(&::time::format_description::well_known::Rfc3339).ok()?,
-        "nonce": protocol::nonce().ok()?
-    }).to_string();
     if !send(
         &mut socket,
-        frame(json!([4, AUTH_METHOD, {"challenge":challenge}])),
+        frame(json!([2, session, {"roles":{"dealer":{},"broker":{}}}])),
     )
     .await
     {
         return None;
     }
-    let proof = read(&mut socket).await?;
-    if proof.len() != 3
-        || proof.first().and_then(Value::as_u64) != Some(5)
-        || proof[2].as_object().is_none()
-        || !string(&proof, 1).is_some_and(|signature| {
-            gate.secrets
-                .get(name)
-                .is_some_and(|secret| protocol::verify(secret, &challenge, signature))
-        })
-    {
-        send(
-            &mut socket,
-            frame(json!([3, {}, "wamp.error.authentication_failed"])),
-        )
-        .await;
-        return None;
-    }
-    let identity = identity?.clone();
-    if !send(&mut socket, frame(json!([2, session, {
-        "authid": name, "authrole": if identity.provider_id.is_some() {"provider"} else {"consumer"},
-        "authprovider": "static", "authmethod": AUTH_METHOD, "roles":{"dealer":{},"broker":{}}
-    }]))).await { return None; }
-    Some((socket, session, identity))
+    Some((socket, session))
 }

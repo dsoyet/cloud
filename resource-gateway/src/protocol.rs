@@ -1,12 +1,8 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::Sha256;
 use std::fmt;
 
 pub const SUBPROTOCOL: &str = "wamp.2.json";
-pub const AUTH_METHOD: &str = "wampcra";
 pub const VERSION: u32 = 1;
 pub const MAX_ID: u64 = (1 << 53) - 1;
 
@@ -113,27 +109,4 @@ pub fn frame(value: Value) -> Message {
         Value::Array(values) => values,
         _ => unreachable!("WAMP frames are arrays"),
     }
-}
-
-pub fn nonce() -> Result<String, getrandom::Error> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes)?;
-    Ok(STANDARD.encode(bytes))
-}
-
-fn mac(secret: &str, challenge: &str) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key");
-    mac.update(challenge.as_bytes());
-    mac
-}
-
-pub fn sign(secret: &str, challenge: &str) -> String {
-    STANDARD.encode(mac(secret, challenge).finalize().into_bytes())
-}
-
-pub fn verify(secret: &str, challenge: &str, signature: &str) -> bool {
-    signature.len() == 44
-        && STANDARD
-            .decode(signature)
-            .is_ok_and(|bytes| mac(secret, challenge).verify_slice(&bytes).is_ok())
 }

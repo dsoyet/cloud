@@ -20,14 +20,6 @@ pub struct Failure {
 impl Failure {
     fn from_rpc(error: RpcError) -> Self {
         match error.uri.as_str() {
-            "wamp.error.authentication_failed" => Self {
-                code: "authentication_failed",
-                message: "PRG rejected the MCP Consumer identity or credential.",
-            },
-            "wamp.error.not_authorized" => Self {
-                code: "permission_denied",
-                message: "This MCP Consumer is not permitted to access that method or Provider.",
-            },
             "prg.error.provider_offline" | "prg.error.outcome_unknown" => Self {
                 code: "provider_unavailable",
                 message: "The Provider did not respond. Start its app and enable PRG. For Cloud115, start the 115 browser.",
@@ -108,7 +100,7 @@ struct Connection {
 
 #[derive(Clone)]
 pub struct Gateway {
-    config: Arc<Option<ClientConfig>>,
+    config: Arc<ClientConfig>,
     connection: Arc<Mutex<Connection>>,
     slots: Arc<Semaphore>,
     pub timeout: Duration,
@@ -126,22 +118,10 @@ fn setting(name: &str, default: usize, min: usize, max: usize) -> usize {
 
 impl Gateway {
     pub fn from_env() -> Self {
-        let config = env::var("PRG_MCP_SECRET")
-            .ok()
-            .filter(|secret| {
-                (32..=256).contains(&secret.len())
-                    && secret.bytes().all(|byte| byte.is_ascii_graphic())
-            })
-            .map(|secret| {
-                let mut config = ClientConfig::local(
-                    env::var("PRG_MCP_AUTH_ID").unwrap_or_else(|_| "mcp.chatgpt".into()),
-                    secret,
-                );
-                config.endpoint = env::var("PRG_ENDPOINT").unwrap_or(config.endpoint);
-                config.realm = env::var("PRG_REALM").unwrap_or(config.realm);
-                config.timeout = Duration::from_secs(35);
-                config
-            });
+        let mut config = ClientConfig::default();
+        config.endpoint = env::var("PRG_ENDPOINT").unwrap_or(config.endpoint);
+        config.realm = env::var("PRG_REALM").unwrap_or(config.realm);
+        config.timeout = Duration::from_secs(35);
         Self {
             config: Arc::new(config),
             connection: Arc::new(Mutex::new(Connection {
@@ -173,10 +153,7 @@ impl Gateway {
     }
 
     async fn connect(&self) -> Result<Client, Failure> {
-        let spec = self.config.as_ref().as_ref().ok_or(Failure {
-            code: "configuration_missing",
-            message: "Configure PRG_MCP_SECRET for a dedicated Consumer.",
-        })?;
+        let spec = &self.config;
         let mut state = self.connection.lock().await;
         if let Some(client) = &state.client
             && *client.connection_status().borrow() == ConnectionStatus::Connected
@@ -193,8 +170,6 @@ impl Gateway {
         let config = ClientConfig {
             endpoint: spec.endpoint.clone(),
             realm: spec.realm.clone(),
-            authid: spec.authid.clone(),
-            secret: spec.secret.clone(),
             timeout: spec.timeout,
             message_bytes: spec.message_bytes,
             queue: spec.queue,

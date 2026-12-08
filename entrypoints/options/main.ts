@@ -3,14 +3,7 @@ import { loadConfig, saveConfig, statusKey } from '../../lib/prg/config';
 import type { ConnectionState } from '../../lib/prg/client';
 import './style.css';
 
-const fields = [
-  'endpoint',
-  'realm',
-  'providerId',
-  'hostId',
-  'authId',
-  'secret',
-] as const;
+const fields = ['endpoint', 'providerId'] as const;
 const input = (key: string) =>
   document.querySelector<HTMLInputElement>('#' + key)!;
 const text = (key: string, value: string) => {
@@ -30,7 +23,6 @@ function render(status?: ConnectionState) {
   text('error', status?.error ?? '');
 }
 
-text('origin', 'chrome-extension://' + browser.runtime.id);
 submit.disabled = true;
 void loadConfig()
   .then((config) => {
@@ -55,11 +47,7 @@ form.addEventListener('submit', (event) => {
   void saveConfig({
     enabled: input('enabled').checked,
     endpoint: input('endpoint').value.trim(),
-    realm: input('realm').value.trim(),
     providerId: input('providerId').value.trim(),
-    hostId: input('hostId').value.trim(),
-    authId: input('authId').value.trim(),
-    secret: input('secret').value.trim(),
   })
     .then(async () => {
       await browser.runtime.sendMessage({ type: 'prg:configure' });

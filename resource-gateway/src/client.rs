@@ -1,6 +1,6 @@
 use crate::protocol::{
-    self, AUTH_METHOD, Message as Frame, Payload, RpcError, SUBPROTOCOL, extend_payload, frame, id,
-    payload, string,
+    self, Message as Frame, Payload, RpcError, SUBPROTOCOL, extend_payload, frame, id, payload,
+    string,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -45,20 +45,16 @@ pub enum ConnectionStatus {
 pub struct ClientConfig {
     pub endpoint: String,
     pub realm: String,
-    pub authid: String,
-    pub secret: String,
     pub timeout: Duration,
     pub message_bytes: usize,
     pub queue: usize,
 }
 
-impl ClientConfig {
-    pub fn local(authid: impl Into<String>, secret: impl Into<String>) -> Self {
+impl Default for ClientConfig {
+    fn default() -> Self {
         Self {
             endpoint: "ws://127.0.0.1:18765/ws".into(),
             realm: "prg".into(),
-            authid: authid.into(),
-            secret: secret.into(),
             timeout: Duration::from_secs(15),
             message_bytes: 256 * 1024,
             queue: 64,
@@ -105,13 +101,12 @@ impl Client {
         if !(2..=256).contains(&config.queue)
             || !(1024..=1_048_576).contains(&config.message_bytes)
             || !protocol::valid_uri(&config.realm)
-            || !protocol::valid_uri(&config.authid)
             || !valid_endpoint(&config.endpoint)
             || config.timeout.is_zero()
         {
             return Err(RpcError::new("wamp.error.invalid_argument"));
         }
-        let (socket, session_id) = time::timeout(config.timeout, authenticate(&config))
+        let (socket, session_id) = time::timeout(config.timeout, join(&config))
             .await
             .map_err(|_| RpcError::new("prg.error.timeout"))??;
         let (requests, input) = mpsc::channel(config.queue);
@@ -290,7 +285,7 @@ async fn read(socket: &mut Socket) -> Reply {
     }
 }
 
-async fn authenticate(config: &ClientConfig) -> Result<(Socket, u64), RpcError> {
+async fn join(config: &ClientConfig) -> Result<(Socket, u64), RpcError> {
     let mut request = config
         .endpoint
         .as_str()
@@ -315,46 +310,24 @@ async fn authenticate(config: &ClientConfig) -> Result<(Socket, u64), RpcError> 
     .map_err(|_| RpcError::new(CLOSED))?;
     write(
         &mut socket,
-        frame(json!([1,config.realm,{
-            "roles": {"caller":{},"callee":{},"publisher":{},"subscriber":{}},
-            "authid":config.authid, "authmethods":[AUTH_METHOD]
+        frame(json!([1, config.realm, {
+            "roles": {"caller":{},"callee":{},"publisher":{},"subscriber":{}}
         }])),
         config.message_bytes,
     )
     .await?;
-    let challenge = read(&mut socket).await?;
-    let failure = || RpcError::new("wamp.error.authentication_failed");
-    if challenge.first().and_then(Value::as_u64) != Some(4)
-        || string(&challenge, 1) != Some(AUTH_METHOD)
-    {
-        return Err(failure());
-    }
-    let challenge = challenge
-        .get(2)
-        .and_then(|extra| extra.get("challenge"))
-        .and_then(Value::as_str)
-        .ok_or_else(failure)?;
-    let claims: Value = serde_json::from_str(challenge).map_err(|_| failure())?;
-    if claims.get("authid").and_then(Value::as_str) != Some(config.authid.as_str()) {
-        return Err(failure());
-    }
-    write(
-        &mut socket,
-        frame(json!([5, protocol::sign(&config.secret, challenge), {}])),
-        config.message_bytes,
-    )
-    .await?;
     let welcome = read(&mut socket).await?;
-    if welcome.first().and_then(Value::as_u64) != Some(2)
-        || welcome
-            .get(2)
-            .and_then(|details| details.get("authid"))
-            .and_then(Value::as_str)
-            != Some(config.authid.as_str())
-    {
-        return Err(failure());
+    match welcome.first().and_then(Value::as_u64) {
+        Some(2) if welcome.len() == 3 && welcome[2].as_object().is_some() => {
+            let session =
+                id(&welcome, 1).ok_or_else(|| RpcError::new("wamp.error.protocol_violation"))?;
+            Ok((socket, session))
+        }
+        Some(3) => Err(RpcError::new(
+            string(&welcome, 2).unwrap_or("wamp.error.protocol_violation"),
+        )),
+        _ => Err(RpcError::new("wamp.error.protocol_violation")),
     }
-    Ok((socket, id(&welcome, 1).ok_or_else(failure)?))
 }
 
 async fn run(

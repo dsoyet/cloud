@@ -18,8 +18,6 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-const MCP_KEY: &str = "mcp-fixture-not-a-credential-0123456789";
-const MOCK_KEY: &str = "mock-fixture-not-a-credential-9876543210";
 const PROVIDER: &str = "test.mock";
 
 struct Stdio {
@@ -111,25 +109,13 @@ impl Stdio {
 }
 
 fn fixture() -> Config {
-    toml::from_str(r#"
-bind = "127.0.0.1:0"
+    toml::from_str(
+        r#"
 [limits]
 call_ms = 350
-[clients."mcp.chatgpt"]
-native = true
-connect = true
-secret_env = "PRG_FIX_MCP"
-see = ["test.mock", "test.restricted"]
-call = ["prg.system.info", "prg.provider.list", "prg.provider.status", "prg.provider.test.mock.status", "prg.provider.test.mock.resource.list"]
-
-[clients.mock]
-native = true
-connect = true
-secret_env = "PRG_FIX_MOCK"
-provider_id = "test.mock"
-register = ["prg.provider.test.mock.*"]
-call = ["prg.provider.register"]
-"#).unwrap()
+"#,
+    )
+    .unwrap()
 }
 
 async fn start(listener: TcpListener) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
@@ -164,12 +150,8 @@ fn stdio_with_independent_mock_provider() {
     drop(socket);
     // This test is alone in its integration-test process; write configuration before the runtime.
     unsafe {
-        std::env::set_var("PRG_FIX_MCP", MCP_KEY);
-        std::env::set_var("PRG_FIX_MOCK", MOCK_KEY);
         std::env::set_var("PRG_ENDPOINT", format!("ws://{bind}/ws"));
         std::env::set_var("PRG_REALM", "prg");
-        std::env::set_var("PRG_MCP_AUTH_ID", "mcp.chatgpt");
-        std::env::set_var("PRG_MCP_SECRET", MCP_KEY);
         std::env::set_var("PRG_MCP_MAX_RESPONSE_BYTES", "1024");
         std::env::set_var("PRG_MCP_TIMEOUT_MS", "2000");
     }
@@ -255,13 +237,6 @@ async fn test_scenario(bind: SocketAddr) {
     );
     assert_eq!(
         error(
-            &mcp.tool("list_directory", json!({"provider_id":"test.restricted"}))
-                .await
-        ),
-        "permission_denied"
-    );
-    assert_eq!(
-        error(
             &mcp.tool("list_directory", json!({"provider_id":"test / bogus"}))
                 .await
         ),
@@ -288,8 +263,10 @@ async fn test_scenario(bind: SocketAddr) {
         "invalid_argument"
     );
 
-    let mut config = ClientConfig::local("mock", MOCK_KEY);
-    config.endpoint = endpoint.clone();
+    let config = ClientConfig {
+        endpoint,
+        ..Default::default()
+    };
     let provider = Client::connect(config).await.unwrap();
     provider.register("prg.provider.test.mock.status", |_| async {
         Ok((vec![json!({"online":true,"version":"1","capabilities":["resource.list"],"private_url":"https://private.test"})],Kwargs::new()))
