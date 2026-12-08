@@ -24,6 +24,9 @@ export const driveMethods = [
   'share.list',
   'share.create',
   'share.cancel',
+  'text.write',
+  'text.read',
+  'text.update',
 ] as const;
 type Method = (typeof driveMethods)[number];
 type Data = Record<string, unknown>;
@@ -41,6 +44,37 @@ export class PrgError extends Error {
 export const invalid = () => new PrgError('wamp.error.invalid_argument');
 const failed = () => new PrgError('prg.error.provider_operation_failed');
 const uncertain = () => new PrgError('prg.error.outcome_unknown');
+const tooLarge = () => new PrgError('prg.error.text_too_large');
+const conflict = () => new PrgError('prg.error.file_conflict');
+const notText = () => new PrgError('prg.error.invalid_utf8');
+const maxTextBytes = 1024 * 1024;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function textBytes(value: unknown) {
+  if (typeof value !== 'string') throw invalid();
+  if (value.length > Math.ceil(maxTextBytes / 3) * 4) throw tooLarge();
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+    utf8.decode(bytes);
+  } catch {
+    throw notText();
+  }
+  if (bytes.length > maxTextBytes) throw tooLarge();
+  return bytes;
+}
+
+function encodeBytes(bytes: Uint8Array) {
+  // Keep arguments under the engine limit and encode full base64 groups.
+  const chunkSize = 24 * 1024;
+  let encoded = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    encoded += btoa(
+      String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)),
+    );
+  }
+  return encoded;
+}
 
 function obj(value: unknown): Data {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -94,6 +128,68 @@ function details(reply: Data) {
     ...reply,
     ...obj(Array.isArray(reply.data) ? reply.data[0] : reply.data),
   };
+}
+
+function textFile(reply: Data) {
+  const entry = details(reply);
+  const fileId = id(entry.fid ?? entry.file_id);
+  const directory = id(entry.cid ?? entry.parent_id);
+  const size = id(entry.s ?? entry.file_size ?? entry.size);
+  const filename = entry.n ?? entry.file_name;
+  const pickcode = entry.pc ?? entry.pick_code;
+  const sha1 = entry.sha ?? entry.sha1;
+  if (
+    !fileId ||
+    fileId === '0' ||
+    !directory ||
+    typeof filename !== 'string' ||
+    !size ||
+    Number(entry.aid ?? entry.area_id) !== 1 ||
+    typeof pickcode !== 'string' ||
+    !/^[A-Za-z0-9]{1,64}$/.test(pickcode)
+  )
+    throw failed();
+  return {
+    file_id: fileId,
+    directory,
+    filename,
+    size: Number(size),
+    pickcode,
+    sha1,
+  };
+}
+
+async function downloadBytes(response: Response, size: number) {
+  if (Number(response.headers.get('Content-Length')) > maxTextBytes)
+    throw tooLarge();
+  const reader = response.body?.getReader();
+  if (!reader) throw failed();
+  const bytes = new Uint8Array(size);
+  let length = 0;
+  let complete = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        break;
+      }
+      if (length + value.length > maxTextBytes) throw tooLarge();
+      if (length + value.length > size) throw failed();
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } finally {
+    if (!complete) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  if (length !== size) throw failed();
+  try {
+    utf8.decode(bytes);
+  } catch {
+    throw notText();
+  }
+  return bytes;
 }
 
 function rows(reply: Data, keys: string, limit: number) {
@@ -239,8 +335,210 @@ export async function driveOperation(
       throw invalid();
     return result;
   };
+  const info = async (file: string) => {
+    const result = textFile(await read('/files/get_info', { file_id: file }));
+    if (result.file_id !== file) throw failed();
+    if (result.size > maxTextBytes) throw tooLarge();
+    return result;
+  };
+  const getText = async (file: Awaited<ReturnType<typeof info>>) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt)
+        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+      signal.throwIfAborted();
+      const reply = await read('/files/download', { pickcode: file.pickcode });
+      if (
+        id(reply.file_id) !== file.file_id ||
+        Number(reply.file_size) !== file.size
+      )
+        throw failed();
+      const url = new URL(String(reply.file_url));
+      if (
+        url.protocol !== 'https:' ||
+        url.username ||
+        url.password ||
+        url.port ||
+        ![
+          'cdnfhnfile.115.com',
+          'cdnfhnfile.115cdn.net',
+          'cdnuni.115.com',
+        ].includes(url.hostname)
+      )
+        throw failed();
+      if (attempt && url.hostname === 'cdnfhnfile.115.com') {
+        // 115 also serves the same signed object from its 115cdn.net alias.
+        url.hostname = 'cdnfhnfile.115cdn.net';
+      }
+      const response = await request(url, {
+        credentials: 'include',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
+      }).catch((error: unknown) => {
+        if (error instanceof PrgError) throw error;
+        return undefined;
+      });
+      if (response?.status === 429 || response?.status === 503)
+        throw new PrgError('prg.error.rate_limited');
+      if (!response?.ok) {
+        if (
+          signal.aborted ||
+          attempt === 2 ||
+          (response &&
+            ![403, 404].includes(response.status) &&
+            response.status < 500)
+        )
+          throw failed();
+        continue;
+      }
+      const bytes = await downloadBytes(response, file.size);
+      if (typeof file.sha1 === 'string' && /^[a-f0-9]{40}$/i.test(file.sha1)) {
+        const digest = new Uint8Array(
+          await crypto.subtle.digest('SHA-1', bytes),
+        );
+        const hex = Array.from(digest, (byte) =>
+          byte.toString(16).padStart(2, '0'),
+        ).join('');
+        if (hex !== file.sha1.toLowerCase()) throw failed();
+      }
+      return bytes;
+    }
+    throw failed();
+  };
+  const assertNameAvailable = async (
+    directory: string,
+    filename: string,
+    except?: string,
+  ) => {
+    const folded = (value: string) => value.normalize('NFC').toLowerCase();
+    for (let offset = 0; offset < 10_000;) {
+      const url = directoryUrl(directory, offset, 200);
+      url.searchParams.set('use_cache', '0');
+      const listing = parsePage(await read(url));
+      if (directory !== '0' && listing.path.at(-1)?.cid !== directory)
+        throw invalid();
+      if (
+        listing.data.some(
+          (entry) =>
+            (!except || entry.fid !== except) &&
+            folded(entry.n) === folded(filename),
+        )
+      )
+        throw conflict();
+      offset += listing.data.length;
+      if (offset >= listing.count) return;
+      if (!listing.data.length) break;
+    }
+    throw new PrgError('prg.error.directory_scan_limit');
+  };
+  const uploadText = async (
+    directory: string,
+    filename: string,
+    bytes: Uint8Array<ArrayBuffer>,
+  ) => {
+    const init = await request(
+      'https://uplb.115.com/3.0/sampleinitupload.php',
+      {
+        method: 'POST',
+        credentials: 'include',
+        redirect: 'error',
+        cache: 'no-store',
+        body: new URLSearchParams({
+          target: 'U_1_' + directory,
+          filename,
+          filesize: String(bytes.length),
+        }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      },
+    );
+    if (init.status === 401 || init.status === 403)
+      throw new PrgError('prg.error.not_authenticated');
+    if (init.status === 429 || init.status === 503)
+      throw new PrgError('prg.error.rate_limited');
+    if (!init.ok) throw failed();
+    const ticket = obj(await init.json());
+    if (
+      [911, 405, 429].includes(
+        Number(ticket.errno ?? ticket.errcode ?? ticket.code),
+      )
+    ) {
+      await pause();
+      throw new PrgError('prg.error.rate_limited');
+    }
+    const dest = new URL(String(ticket.host));
+    if (
+      dest.origin !== 'https://fhnfile.oss-cn-shenzhen.aliyuncs.com' ||
+      dest.username ||
+      dest.password ||
+      dest.pathname !== '/' ||
+      dest.search ||
+      dest.hash
+    )
+      throw failed();
+    const form = new FormData();
+    form.set('name', filename);
+    for (const [key, source] of Object.entries({
+      key: 'object',
+      policy: 'policy',
+      OSSAccessKeyId: 'accessid',
+      callback: 'callback',
+      signature: 'signature',
+    })) {
+      const value = ticket[source];
+      if (typeof value !== 'string' || !value || value.length > 16384)
+        throw failed();
+      form.set(key, value);
+    }
+    form.set('success_action_status', '200');
+    form.set(
+      'file',
+      new Blob([bytes], { type: 'application/octet-stream' }),
+      filename,
+    );
+    signal.throwIfAborted();
+    try {
+      const response = await request(dest, {
+        method: 'POST',
+        body: form,
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+      if (!response.ok) throw uncertain();
+      const reply = obj(await response.json());
+      if (reply.state !== true) throw uncertain();
+      const file = textFile(reply);
+      if (
+        file.directory !== directory ||
+        file.filename !== filename ||
+        file.size !== bytes.length
+      )
+        throw uncertain();
+      return file;
+    } catch {
+      // The object may already be committed even when the callback was lost.
+      throw uncertain();
+    }
+  };
+  const renameFile = (file: string, filename: string) =>
+    write('/files/batch_rename', {
+      ['files_new_name[' + file + ']']: filename,
+    });
+  const textResult = ({
+    file_id,
+    filename,
+    size,
+  }: Awaited<ReturnType<typeof info>>) => ({ file_id, filename, size });
 
   switch (method) {
+    case 'text.read': {
+      const file = await info(fileId(input.file_id));
+      return {
+        ...textResult(file),
+        content_b64: encodeBytes(await getText(file)),
+      };
+    }
     case 'account.info': {
       // This is the signed-in account summary used by the 115 personal page.
       const account = details(
@@ -332,6 +630,100 @@ export async function driveOperation(
       signal.throwIfAborted();
       let reply: Data;
       switch (method) {
+        case 'text.write': {
+          const bytes = textBytes(input.content_b64);
+          const filename = name(input.filename);
+          if (new TextEncoder().encode(filename).length > 255) throw invalid();
+          const directory = folder();
+          await assertNameAvailable(directory, filename);
+          return {
+            ...textResult(await uploadText(directory, filename, bytes)),
+            result: 'created',
+          };
+        }
+        case 'text.update': {
+          const bytes = textBytes(input.content_b64);
+          const original = await info(fileId(input.file_id));
+          const { filename, directory } = original;
+          const originalBytes = await getText(original);
+          if (
+            bytes.length === originalBytes.length &&
+            bytes.every((byte, index) => byte === originalBytes[index])
+          )
+            return { ...textResult(original), result: 'unchanged' };
+          await assertNameAvailable(directory, filename, original.file_id);
+          const nonce = crypto.randomUUID();
+          const staged = await uploadText(
+            directory,
+            'Cloud115-staged-' + nonce + '.txt',
+            bytes,
+          );
+          const current = await info(original.file_id);
+          if (
+            current.filename !== filename ||
+            current.directory !== directory ||
+            current.sha1 !== original.sha1 ||
+            current.size !== original.size
+          )
+            throw conflict();
+          const backupName = 'Cloud115-backup-' + nonce + '.txt';
+          await renameFile(original.file_id, backupName);
+          try {
+            const backup = await info(original.file_id);
+            if (
+              backup.filename !== backupName ||
+              backup.directory !== directory
+            )
+              throw uncertain();
+            // A listing can briefly retain the old name after the by-ID lookup has updated.
+            await assertNameAvailable(directory, filename, original.file_id);
+            await renameFile(staged.file_id, filename);
+            const replacement = await info(staged.file_id);
+            if (
+              replacement.filename !== filename ||
+              replacement.directory !== directory ||
+              replacement.size !== bytes.length
+            )
+              throw uncertain();
+            try {
+              const beforeTrash = await info(original.file_id);
+              if (
+                beforeTrash.filename !== backupName ||
+                beforeTrash.directory !== directory
+              )
+                throw uncertain();
+              await write('/rb/delete', { fid: original.file_id });
+            } catch {
+              return {
+                ...textResult(replacement),
+                result: 'updated_backup_retained',
+                backup_file_id: original.file_id,
+              };
+            }
+            return { ...textResult(replacement), result: 'updated' };
+          } catch {
+            if (!signal.aborted) {
+              try {
+                // An ambiguous rename may have succeeded. Restore only if the name is free.
+                const remaining = await info(original.file_id);
+                if (
+                  remaining.filename === backupName &&
+                  remaining.directory === directory
+                ) {
+                  await assertNameAvailable(
+                    directory,
+                    filename,
+                    original.file_id,
+                  );
+                  await renameFile(original.file_id, filename);
+                }
+              } catch {
+                // Retain both versions for recovery rather than deleting either.
+              }
+            }
+            throw uncertain();
+          }
+        }
         case 'directory.create': {
           const parent = folder();
           const label = name(input.name);

@@ -6,6 +6,116 @@ const signal = new AbortController().signal;
 const noPause = async () => {};
 const args = { id: 'file:31', directory_id: 'folder:12' };
 
+test('checks text filename conflicts and rejects excess UTF-8 bytes before upload', async () => {
+  const filename = '中文.md';
+  const input = {
+    filename,
+    content_b64: Buffer.from('空\n').toString('base64'),
+  };
+  let requests = 0;
+  const request: typeof fetch = async (url) => {
+    requests++;
+    assert.equal(new URL(String(url)).pathname, '/files');
+    return Response.json({
+      state: true,
+      data: [{ fid: '31', cid: '0', n: filename }],
+      count: 1,
+    });
+  };
+  await assert.rejects(
+    driveOperation('text.write', input, signal, request, noPause),
+    {
+      message: 'prg.error.file_conflict',
+    },
+  );
+  await assert.rejects(
+    driveOperation(
+      'text.write',
+      {
+        ...input,
+        content_b64: Buffer.from('中'.repeat(349526)).toString('base64'),
+      },
+      signal,
+      request,
+      noPause,
+    ),
+    {
+      message: 'prg.error.text_too_large',
+    },
+  );
+  assert.equal(requests, 1);
+});
+
+test('an unconfirmed staged upload never renames or trashes the original', async () => {
+  const entry = {
+    fid: '31',
+    aid: 1,
+    cid: '0',
+    n: 'keep.txt',
+    s: 3,
+    pc: 'Example',
+  };
+  const requests: string[] = [];
+  const request: typeof fetch = async (target, options) => {
+    const url = new URL(String(target));
+    requests.push(url.pathname);
+    switch (url.pathname) {
+      case '/files/get_info':
+      case '/files':
+        return Response.json({ state: true, data: [entry], count: 1 });
+      case '/files/download':
+        return Response.json({
+          state: true,
+          file_id: '31',
+          file_size: 3,
+          file_url: 'https://cdnfhnfile.115.com/original',
+        });
+      case '/original':
+        return new Response('old');
+      case '/3.0/sampleinitupload.php':
+        return Response.json({
+          host: 'https://fhnfile.oss-cn-shenzhen.aliyuncs.com',
+          object: 'fixture',
+          policy: 'fixture',
+          accessid: 'fixture',
+          callback: 'fixture',
+          signature: 'fixture',
+        });
+      case '/': {
+        assert.equal(options?.credentials, 'omit');
+        const form = options?.body as FormData;
+        assert.equal(await (form.get('file') as File).text(), 'new');
+        throw new Error('Fixture simulates a lost upload callback');
+      }
+      default:
+        throw new Error('Unexpected request ' + url.pathname);
+    }
+  };
+  await assert.rejects(
+    driveOperation(
+      'text.update',
+      {
+        file_id: '31',
+        content_b64: Buffer.from('new').toString('base64'),
+      },
+      signal,
+      request,
+      noPause,
+    ),
+    {
+      message: 'prg.error.outcome_unknown',
+    },
+  );
+  assert.deepEqual(requests, [
+    '/files/get_info',
+    '/files/download',
+    '/original',
+    '/files',
+    '/3.0/sampleinitupload.php',
+    '/',
+  ]);
+});
+
 test('accepts an empty recycle bin with no entries array', async () => {
   const output = await driveOperation(
     'recycle.list',

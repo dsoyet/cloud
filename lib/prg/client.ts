@@ -10,7 +10,7 @@ type Wire = unknown[];
 type Subscription = (args: unknown[]) => void;
 const protocol = 'wamp.2.json';
 const protocolVersion = 1;
-const maxBytes = 256 * 1024;
+const maxBytes = 1536 * 1024;
 const encoder = new TextEncoder();
 
 function dict(value: unknown): value is Record<string, unknown> {
@@ -236,7 +236,7 @@ export function createConnection(
         try {
           const invocationSignal = AbortSignal.any([
             lifetime.signal,
-            AbortSignal.timeout(11_000),
+            AbortSignal.timeout(method.startsWith('text.') ? 39_000 : 11_000),
           ]);
           const result = await handlers(
             method,
