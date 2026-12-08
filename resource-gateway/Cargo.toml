@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["."]
+members = [".", "crates/prg-mcp"]
 
 [package]
 name = "prg"

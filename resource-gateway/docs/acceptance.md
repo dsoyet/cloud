@@ -24,3 +24,10 @@
 ## 待验证与后续
 
 Linux/NixOS 运行、多家第三方 WAMP 客户端的互通、115 会话失效时所有业务错误变体、Windows 锁屏或系统休眠后的恢复未做实机验收。未协商远程取消、事件持久化或 TLS。跨机访问和独立数据平面另行设计。第三方库评估与选择理由见 [架构](architecture.md)。
+
+## Phase 2.2 MCP
+
+- **自动化**：使用与 115 无关的 Mock Provider 验证 MCP 消息与 JSON Schema、目录分页、非法参数、权限不足、Gateway 和 Provider 离线、超时、响应预算、重启恢复。验证响应会去除 Provider 附带的认证字段和私有下载地址。Phase 2.1 Rust 与浏览器回归也通过。
+- **CS64 本地实机**：独立客户端通过发布版 prg-mcp.exe 的 stdin/stdout 初始化并发现 4 个工具。Gateway 状态及 Cloud115 登录状态均可查询。读到根目录前两页（各 1 条）和一个子目录（2 条）。三个 MCP 目录调用对应 Service Worker 的 3 次真实目录请求。独立 MCP Consumer 请求未授权的写入接口被 Gateway 拒绝。Gateway 重启后 MCP 自动恢复，115 浏览器关闭时 MCP 报告 Provider 离线，重新启动后恢复。实机过程仅保留脱敏计数。
+- **Tunnel 配置**：官方 tunnel-client v0.0.22 在临时 profile 目录导入示例成功。本轮授权范围是本地实现和验收，Tunnel 健康、活跃轮询及 ChatGPT Web 的真实调用尚未验收。
+- **接口范围**：仅发布四个只读工具。资源详情和搜索暂缓，现有 Provider 缺少可验证的资源详情和原生搜索接口。详见 [MCP 接入与复测流程](mcp.md)。

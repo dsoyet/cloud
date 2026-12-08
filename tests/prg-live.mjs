@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { startMcpProbe } from './prg-mcp-probe.mjs';
 
 if (process.env.PRG_LIVE_TEST !== '1') {
   throw new Error(
@@ -32,10 +33,15 @@ const cli = join(binaries, 'prg-cli' + suffix);
 const run = promisify(execFile);
 const reader = randomBytes(32).toString('hex');
 const provider = randomBytes(32).toString('hex');
+const mcpSecret =
+  process.env.PRG_MCP_LIVE_TEST === '1'
+    ? randomBytes(32).toString('hex')
+    : undefined;
 const temporary = await mkdtemp(join(tmpdir(), 'cloud115-prg-test-'));
 let gateway;
 let browser;
 let options;
+let mcp;
 let testConfigured = false;
 const settings = {};
 let previousSettings;
@@ -67,11 +73,11 @@ async function until(check, label, attempts = 50) {
   throw new Error(label);
 }
 
-async function command(args, secret = reader) {
+async function command(args, secret = reader, authId = 'local_reader') {
   const config = {
     ...process.env,
     PRG_ENDPOINT: settings.endpoint,
-    PRG_AUTH_ID: 'local_reader',
+    PRG_AUTH_ID: authId,
     PRG_SECRET: secret,
   };
   try {
@@ -95,6 +101,7 @@ function startGateway() {
       ...process.env,
       PRG_CLOUD115_SECRET: provider,
       PRG_READER_SECRET: reader,
+      ...(mcpSecret ? { PRG_MCP_SECRET: mcpSecret } : {}),
     },
     stdio: 'ignore',
     windowsHide: true,
@@ -221,10 +228,18 @@ try {
   );
 
   const gatewayPort = await unusedPort();
-  const configFile = await readFile(
+  let configFile = await readFile(
     'resource-gateway/config.example.toml',
     'utf8',
   );
+  if (mcpSecret) {
+    configFile +=
+      '\n' +
+      (await readFile(
+        'resource-gateway/config.mcp-consumer.example.toml',
+        'utf8',
+      ));
+  }
   await writeFile(
     join(temporary, 'gateway.toml'),
     configFile
@@ -308,6 +323,95 @@ try {
     }),
   );
 
+  if (mcpSecret) {
+    mcp = await startMcpProbe(join(binaries, 'prg-mcp' + suffix), {
+      PRG_ENDPOINT: settings.endpoint,
+      PRG_REALM: settings.realm,
+      PRG_MCP_AUTH_ID: 'mcp.chatgpt',
+      PRG_MCP_SECRET: mcpSecret,
+    });
+    assert.equal((await mcp.call('get_gateway_status')).connected, true);
+    assert.ok(
+      (await mcp.call('list_providers')).providers.some(
+        (item) => item.provider_id === providerId,
+      ),
+    );
+    const mcpStatus = await mcp.call('get_provider_status', {
+      provider_id: providerId,
+    });
+    assert.equal(mcpStatus.login_state, 'authenticated');
+    const prior = await countBrowserReads(currentWorker);
+    const rootArgs = { provider_id: providerId, limit: 1 };
+    const root = await mcp.call('list_directory', rootArgs);
+    assert.ok(
+      root.items?.length > 0 && root.has_more && root.next_cursor,
+      'Root pagination: ' +
+        JSON.stringify({
+          count: root.items?.length,
+          hasMore: root.has_more,
+          error: root.error,
+        }),
+    );
+    const next = await mcp.call('list_directory', {
+      ...rootArgs,
+      cursor: root.next_cursor,
+    });
+    assert.ok(next.items?.length > 0);
+    assert.ok(
+      next.items.every(
+        (item) =>
+          !root.items.some(
+            (previous) => previous.resource_id === item.resource_id,
+          ),
+      ),
+    );
+    let directory = [...root.items, ...next.items].find(
+      (item) => item.type === 'folder',
+    );
+    if (!directory) {
+      const candidates = await mcp.call('list_directory', {
+        provider_id: providerId,
+        limit: 20,
+      });
+      directory = candidates.items?.find((item) => item.type === 'folder');
+    }
+    assert.ok(directory, 'No directory was returned in the root metadata');
+    const selected = await mcp.call('list_directory', {
+      provider_id: providerId,
+      directory_id: directory.resource_id,
+      limit: 2,
+    });
+    assert.equal(selected.directory_id === directory.resource_id, true);
+    assert.ok(Array.isArray(selected.items));
+    for (const item of [...root.items, ...next.items, ...selected.items]) {
+      assert.equal(
+        Object.keys(item).sort().join(','),
+        'modified_at,name,resource_id,size,type',
+      );
+    }
+    const denied = await command(
+      ['call', procedure + 'offline.add'],
+      mcpSecret,
+      'mcp.chatgpt',
+    );
+    assert.equal(denied.error, 'wamp.error.not_authorized');
+    const browserReads = (await countBrowserReads(currentWorker)) - prior;
+    assert.ok(
+      browserReads >= 3,
+      'the Browser Worker must fetch both root pages and the subdirectory',
+    );
+    console.log(
+      JSON.stringify({
+        mcp: true,
+        tools: 4,
+        rootItems: root.items.length,
+        nextItems: next.items.length,
+        childItems: selected.items.length,
+        browserReads,
+        writeDenied: true,
+      }),
+    );
+  }
   await options.close();
   options = undefined;
   await browser.close();
@@ -320,6 +424,8 @@ try {
   ({ context, app } = await attach());
   assert.ok((await pageHeaders(app)).app, 'Explorer UI must remain mounted');
   await stopGateway();
+  if (mcp)
+    assert.equal((await mcp.call('get_gateway_status')).connected, false);
   await startGateway();
   const rejoined = await until(
     onLine,
@@ -327,6 +433,12 @@ try {
   );
   assert.notEqual(first.instance_id, rejoined.instance_id);
   assert.equal((await ping()).ok, true);
+  if (mcp) {
+    await until(
+      async () => (await mcp.call('get_gateway_status')).connected,
+      'MCP reconnect after Gateway restart timed out',
+    );
+  }
 
   const browserControl = await browser.newBrowserCDPSession();
   await browserControl.send('Browser.close').catch(() => {});
@@ -335,6 +447,17 @@ try {
       (await command(['provider', 'status', providerId])).online === false,
     'offline status timed out',
   );
+  if (mcp) {
+    assert.equal(
+      (await mcp.call('get_provider_status', { provider_id: providerId }))
+        .online,
+      false,
+    );
+    assert.equal(
+      (await mcp.call('list_directory', { provider_id: providerId })).error,
+      'provider_offline',
+    );
+  }
   await until(async () => {
     try {
       await fetch(cdpEndpoint + '/json/version', {
@@ -376,6 +499,20 @@ try {
   );
   assert.notEqual(rejoined.instance_id, restored.instance_id);
   assert.equal((await ping()).ok, true);
+  if (mcp) {
+    assert.equal(
+      (await mcp.call('get_provider_status', { provider_id: providerId }))
+        .online,
+      true,
+    );
+    console.log(
+      JSON.stringify({
+        mcpGatewayRecovered: true,
+        mcpProviderOffline: true,
+        mcpProviderRecovered: true,
+      }),
+    );
+  }
   currentWorker = await worker(context);
   await app
     .getByRole('button', { name: 'PRG 设置' })
@@ -410,6 +547,7 @@ try {
   } finally {
     await options?.close().catch(() => {});
     await browser?.close().catch(() => {});
+    await mcp?.close();
     await stopGateway();
     await rm(temporary, { recursive: true, force: true });
   }

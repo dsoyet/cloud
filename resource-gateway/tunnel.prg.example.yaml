@@ -1,0 +1,19 @@
+# tunnel-client v0.0.22. Copy to a new profile and replace both placeholder values.
+config_version: 1
+control_plane:
+  base_url: 'https://api.openai.com'
+  tunnel_id: 'tunnel_0123456789abcdef0123456789abcdef'
+  api_key: 'env:CONTROL_PLANE_API_KEY'
+health:
+  # An available loopback port is allocated on each start.
+  listen_addr: '127.0.0.1:0'
+admin_ui:
+  open_browser: false
+log:
+  level: info
+  format: json
+mcp:
+  stdio_send_initialized_notification: true
+  commands:
+    - channel: main
+      command: '"C:/REPLACE/prg-mcp.exe"'

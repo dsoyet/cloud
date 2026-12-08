@@ -1,12 +1,14 @@
 # Personal Resource Gateway
 
+Phase 2.2 增加独立的 [PRG MCP Server](docs/mcp.md)，提供只读 stdio 工具、独立 Consumer 配置和 Tunnel 部署示例。
+
 从仓库 resource-gateway 目录使用 Rust stable 执行：
 
 ```powershell
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo build --release --locked
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
 ```
 
 Windows 常规开发环境使用已配置的 Rust stable 与 MSVC C++ 构建工具，或完整的 MinGW 工具链。Linux/NixOS 可使用本地 GNU Rust 工具链，提交的 Cargo.lock 固定依赖。运行 Gateway 无需 Node、Python、外部 Router 或数据库。

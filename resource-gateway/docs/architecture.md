@@ -10,4 +10,8 @@ Cloud115 将 WAMP 连接放在 MV3 Service Worker。浏览器 Provider 复用 UI
 - AutobahnJS 支持 WAMP-CRA，可作为另一端的互通客户端。扩展需要的协议范围较小，使用 Service Worker 原生 WebSocket 和 Web Crypto，无运行时 JavaScript 第三方库或远程脚本。参考 [AutobahnJS 协议参考](https://github.com/crossbario/autobahn-js/blob/master/docs/reference.md)。
 - 115 实际内核为 Chromium 125。Chrome 116 起，活跃的 WebSocket 可延长扩展 Service Worker 的生命周期。正常连接每 8 秒一次 WAMP 心跳。失败后以带抖动的指数退避重连，最多约 20 秒；0.5 分钟的 Alarm 在休眠后唤醒 Worker。系统休眠、用户退出浏览器和扩展停用仍会结束连接。参考 [Chrome 扩展 WebSocket 生命周期](https://developer.chrome.com/docs/extensions/how-to/web-platform/websockets)。
 
-二进制数据、HTTP Range、WebDAV 和 MCP 后续独立设计。后续数据连接可以绑定经认证的 Provider 与当前 Session。
+二进制数据、HTTP Range 和 WebDAV 后续独立设计。后续数据连接可以绑定经认证的 Provider 与当前 Session。
+
+## Phase 2.2 的 MCP 适配
+
+独立的 prg-mcp 进程使用官方 rmcp 3.12.1，作为受限 Consumer 通过现有 SDK 调用 Gateway。MCP 暴露四个固定的只读工具。Gateway 和浏览器 Provider 沿用 Phase 2.1 协议，后续接入 Tunnel 使用 MCP stdio 边界。数据面仍独立设计。详见 [MCP 接入](mcp.md)。
