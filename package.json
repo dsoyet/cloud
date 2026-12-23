@@ -1,6 +1,6 @@
 {
   "name": "cloud115",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "description": "Windows 资源管理器风格的 115 网盘扩展",
   "license": "MIT",
@@ -27,6 +27,7 @@
     "@babylonjs/core": "9.38.1",
     "@violentmonkey/dom": "2.2.1",
     "hls.js": "1.7.4",
+    "mediabunny": "1.66.7",
     "solid-js": "1.9.20"
   },
   "devDependencies": {

@@ -6,7 +6,7 @@ import {
   type Accessor,
 } from 'solid-js';
 import { cachedCover, recordCoverHit } from './api';
-import { readLegacyCover } from './legacy-cover-cache';
+import { legacyImage } from './embedded';
 import { getCoverUrl, type FileItem } from './model';
 
 export function createCoverSources(files: Accessor<FileItem[]>) {
@@ -14,7 +14,7 @@ export function createCoverSources(files: Accessor<FileItem[]>) {
   createEffect(() => {
     const targets = files().flatMap((file) => {
       const url = getCoverUrl(file);
-      return file.fid ? [{ fid: file.fid, url }] : [];
+      return file.fid && !file.local ? [{ fid: file.fid, url }] : [];
     });
     const retained = untrack(sources);
     const initial: Record<string, string> = {};
@@ -46,7 +46,7 @@ export function createCoverSources(files: Accessor<FileItem[]>) {
           batch.map(async (item) => {
             const local = await cachedCover(item.fid, item.url, false);
             if (local.image || !active) return local.image;
-            const legacy = await readLegacyCover(item.fid);
+            const legacy = await legacyImage(item.fid);
             if (legacy && active) recordCoverHit();
             return legacy;
           }),

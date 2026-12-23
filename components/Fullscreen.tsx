@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { localImage } from './FileCard';
 import type { FileItem } from '../lib/model';
 
 export default function Fullscreen(props: {
@@ -96,18 +97,23 @@ export default function Fullscreen(props: {
           }}
         >
           <For each={props.files.filter((file) => file.iv === 1)}>
-            {(file) => (
-              <Show when={props.coverFor(file)} keyed>
-                {(image) => (
-                  <img
-                    src={image}
-                    alt={file.n}
-                    loading="lazy"
-                    style="width:100%;aspect-ratio:16/9;object-fit:cover"
-                  />
-                )}
-              </Show>
-            )}
+            {(file) => {
+              const local = localImage(file);
+              return (
+                <div ref={local.ref} style="aspect-ratio:16/9">
+                  <Show when={local.src() ?? props.coverFor(file)} keyed>
+                    {(image) => (
+                      <img
+                        src={image}
+                        alt={file.n}
+                        loading="lazy"
+                        style="width:100%;aspect-ratio:16/9;object-fit:cover"
+                      />
+                    )}
+                  </Show>
+                </div>
+              );
+            }}
           </For>
         </div>
       </div>

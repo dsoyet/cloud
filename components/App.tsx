@@ -5,8 +5,10 @@ import {
   createSignal,
   Show,
   type Accessor,
+  type JSX,
 } from 'solid-js';
 import { storage } from 'wxt/utils/storage';
+import { ask, hostAction, embedded } from '../lib/embedded';
 import { browser } from 'wxt/browser';
 import { fetchFiles, genCovers, requestStats } from '../lib/api';
 import { createCoverSources } from '../lib/cover-sources';
@@ -26,6 +28,16 @@ import TreePanel from './TreePanel';
 import OfficialPlayer from './OfficialPlayer';
 import VideoPlayer from './VideoPlayer';
 
+import { ROOT, cloud, type Mount } from '../lib/local-provider';
+interface LocalBrowser {
+  ready: Accessor<boolean>;
+  playing: Accessor<boolean>;
+  play: (file: FileItem, items: FileItem[]) => void;
+  roots: Accessor<Mount[]>;
+  list: (cid: string) => Promise<PageData>;
+  authorize: (cid: string, retry: () => void) => void;
+  controls: (cid: Accessor<string>) => JSX.Element;
+}
 const prefs = storage.defineItem('local:explorer-view', {
   fallback: { cid: '0', columns: 5 },
 });
@@ -34,11 +46,18 @@ const darkTheme = storage.defineItem('local:explorer-dark-theme', {
   fallback: false,
 });
 
-export default function App(props: { url: Accessor<string> }) {
+export default function App(props: {
+  url: Accessor<string>;
+  local?: LocalBrowser;
+}) {
   const [shown, setShown] = createSignal(
     new URL(props.url()).hash !== '#cloud115-official',
   );
-  const [cid, setCid] = createSignal(routeCid(props.url()) ?? '0');
+  const [cid, setCid] = createSignal(
+    routeCid(props.url()) ?? (props.local ? ROOT : '0'),
+  );
+  const remote = () => /^\d+$/.test(cid());
+  let savedCid = '0';
   const [offset, setOffset] = createSignal(0);
   const [cols, setCols] = createSignal(5);
   const [dark, setDark] = createSignal(false);
@@ -66,8 +85,10 @@ export default function App(props: { url: Accessor<string> }) {
   void prefs
     .getValue()
     .then((value) => {
-      if (!routeCid(props.url()) && /^\d{1,32}$/.test(value.cid))
-        setCid(value.cid);
+      if (/^\d{1,32}$/.test(value.cid)) {
+        savedCid = value.cid;
+        if (!props.local && !routeCid(props.url())) setCid(savedCid);
+      }
       setCols(normalizeColumns(value.columns));
     })
     .catch(() => {})
@@ -87,24 +108,40 @@ export default function App(props: { url: Accessor<string> }) {
     { cid: string; offset: number },
     boolean
   >(
-    () => initialized() && shown() && { cid: cid(), offset: offset() },
+    () =>
+      initialized() &&
+      shown() &&
+      (!props.local || props.local.ready()) && {
+        cid: cid(),
+        offset: offset(),
+        mounts: props.local && !remote() ? props.local.roots() : undefined,
+      },
     (key, info) =>
-      fetchFiles(key.cid, key.offset, undefined, info.refetching === true),
+      props.local && !/^\d+$/.test(key.cid)
+        ? props.local.list(key.cid)
+        : fetchFiles(key.cid, key.offset, undefined, info.refetching === true),
   );
   // Solid resources throw their error when read. The official UI remains available in either state.
-  const page = () => (data.error ? undefined : data());
+  const page = () =>
+    data.error || (props.local && data.loading) ? undefined : data();
   const files = createMemo(() => visibleFiles(page()?.data ?? []));
   const coverFor = createCoverSources(() =>
     !shown() || data.loading ? [] : files(),
   );
   const path = createMemo(() => {
     const folders = page()?.path ?? [];
+    if (props.local) {
+      const root = { cid: ROOT, name: '根目录' };
+      if (!remote()) return folders.length ? folders : [root];
+      return [root, cloud, ...folders.filter((f) => f.cid !== '0')];
+    }
     return folders[0]?.cid === '0' ? folders : [rootFolder, ...folders];
   });
 
   function save() {
+    if (remote()) savedCid = cid();
     void prefs
-      .setValue({ cid: cid(), columns: cols() })
+      .setValue({ cid: savedCid, columns: cols() })
       .catch(() => setStatus('无法保存 Explorer 设置。'));
   }
   function navigate(next: string) {
@@ -124,17 +161,31 @@ export default function App(props: { url: Accessor<string> }) {
     void darkTheme.setValue(next).catch(() => setStatus('无法保存主题设置。'));
   }
   function official() {
+    if (embedded) {
+      hostAction({ official: remote() ? cid() : nativeCid });
+      return;
+    }
+    if (props.local) {
+      window.open(
+        nativeFolder(cid()) + '#cloud115-official',
+        '_blank',
+        'noopener',
+      );
+      return;
+    }
     if (cid() !== nativeCid)
       location.assign(nativeFolder(cid()) + '#cloud115-official');
     else setShown(false);
   }
   function play(file: FileItem) {
+    if (file.local && props.local) return props.local.play(file, files());
     if (file.pc && playbackUrl(file.pc)) {
       setTrack({ pickcode: file.pc, name: file.n, cid: cid() });
     } else official();
   }
   async function makeCovers() {
-    if (making() || !confirm('为当前页最多 5 个视频提交封面生成请求？')) return;
+    if (making() || !(await ask('为当前页最多 5 个视频提交封面生成请求？')))
+      return;
     const here = cid();
     const index = offset();
     setMaking(true);
@@ -177,10 +228,22 @@ export default function App(props: { url: Accessor<string> }) {
       >
         <Show when={!fullscreen()}>
           <header class="explorer-toolbar" aria-label="Explorer 导航栏">
+            <Show when={props.local}>
+              <button
+                class="explorer-action"
+                aria-label="打开目录树"
+                aria-haspopup="dialog"
+                aria-expanded={tree()}
+                onClick={() => setTree(!tree())}
+              >
+                ☰
+              </button>
+            </Show>
             <Breadcrumb
               path={path()}
               navigate={navigate}
-              onRootClick={() => setTree(true)}
+              onRootClick={() => (props.local ? navigate(ROOT) : setTree(true))}
+              unified={!!props.local}
               treeOpen={tree()}
             />
             <div class="explorer-toolbar-actions">
@@ -226,6 +289,12 @@ export default function App(props: { url: Accessor<string> }) {
                 </button>
                 <span>{cols()}列</span>
               </div>
+              <button
+                class="explorer-action"
+                onClick={() => void refetch(true)}
+              >
+                刷新
+              </button>
               <button type="button" class="explorer-action" onClick={official}>
                 115 官方界面
               </button>
@@ -241,7 +310,10 @@ export default function App(props: { url: Accessor<string> }) {
                 PRG 设置
               </button>
               <Show
-                when={files().some((file) => file.iv === 1 && file.ec === 0)}
+                when={
+                  remote() &&
+                  files().some((file) => file.iv === 1 && file.ec === 0)
+                }
               >
                 <button
                   type="button"
@@ -265,34 +337,50 @@ export default function App(props: { url: Accessor<string> }) {
             </div>
           </header>
         </Show>
+        {props.local?.controls(cid)}
         <div class="explorer-file-scroll flex-1 overflow-auto p-4">
           <Show
             when={!data.error}
             fallback={
               <div class="grid gap-3">
                 <p role="alert">
-                  未能读取当前目录。请在官方界面确认登录，或返回根目录。
+                  {remote()
+                    ? '未能读取当前目录。请在官方界面确认登录，或返回根目录。'
+                    : '无法读取本地目录，请重新授权或检查磁盘连接。'}
                 </p>
                 <div class="flex gap-2">
+                  <Show when={!remote() && cid() !== ROOT}>
+                    <button
+                      class="explorer-action"
+                      onClick={() =>
+                        props.local?.authorize(cid(), () => void refetch(true))
+                      }
+                    >
+                      重新授权
+                    </button>
+                  </Show>
                   <button
                     class="explorer-action"
                     onClick={() => void refetch()}
                   >
                     重试
                   </button>
-                  <button class="explorer-action" onClick={() => navigate('0')}>
+                  <button
+                    class="explorer-action"
+                    onClick={() => navigate(props.local ? ROOT : '0')}
+                  >
                     根目录
                   </button>
                 </div>
               </div>
             }
           >
-            <Show
-              when={page()}
-              fallback={<p role="status">正在读取 115 网盘…</p>}
-            >
+            <Show when={page()} fallback={<p role="status">正在读取目录…</p>}>
               <Show when={files().length === 0}>
-                <p>此页没有目录或视频。其他文件可在 115 官方界面查看。</p>
+                <p>
+                  此页没有目录或视频。
+                  {remote() && '其他文件可在 115 官方界面查看。'}
+                </p>
               </Show>
               <Grid
                 files={files()}
@@ -302,7 +390,7 @@ export default function App(props: { url: Accessor<string> }) {
                 onPlay={play}
                 onPageChange={setOffset}
                 offset={offset()}
-                total={page()?.count ?? 0}
+                total={remote() ? (page()?.count ?? 0) : 0}
               />
             </Show>
           </Show>
@@ -314,10 +402,13 @@ export default function App(props: { url: Accessor<string> }) {
           files={files()}
           coverFor={coverFor}
           onToggle={setFullscreen}
-          keyboardDisabled={Boolean(playerUrl() || track())}
+          keyboardDisabled={Boolean(
+            playerUrl() || track() || props.local?.playing(),
+          )}
         />
         <Show when={tree()}>
           <TreePanel
+            local={props.local?.list}
             onNavigate={(next) => {
               navigate(next);
               setTree(false);
@@ -337,7 +428,10 @@ export default function App(props: { url: Accessor<string> }) {
               onClose={() => setTrack(undefined)}
               onOfficial={(pickcode) => {
                 setTrack(undefined);
-                setPlayerUrl(playbackUrl(pickcode));
+                if (embedded) hostAction({ play: pickcode });
+                else if (props.local)
+                  window.open(playbackUrl(pickcode), '_blank', 'noopener');
+                else setPlayerUrl(playbackUrl(pickcode));
               }}
             />
           )}

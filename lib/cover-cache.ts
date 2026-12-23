@@ -10,11 +10,15 @@ interface CoverRecord {
   fid: string;
   image: Blob;
   inserted: number;
+  version?: number;
+  size?: number;
+  lastModified?: number;
 }
 
 const EMPTY: CoverResult = { image: null };
 const MAX_BYTES = 2 * 1024 * 1024;
-const MAX_COVERS = 1024;
+const LOCAL_VERSION = 3; // Projected SBS and content-selected frames.
+const MAX_FAILED_REQUESTS = 10000;
 const DOWNLOAD_GAP = 400;
 
 function coverKey(path: string) {
@@ -44,11 +48,28 @@ let opening: Promise<IDBDatabase> | undefined;
 function openCache() {
   if (!opening) {
     opening = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('explorer-cover-cache', 1);
-      req.onupgradeneeded = () => {
-        req.result
-          .createObjectStore('covers', { keyPath: 'fid' })
-          .createIndex('inserted', 'inserted');
+      const req = indexedDB.open('explorer-cover-cache', 3);
+      req.onupgradeneeded = (event) => {
+        const db = req.result;
+        const access = db.createObjectStore('access', { keyPath: 'fid' });
+        access.createIndex('at', 'at');
+        if (!event.oldVersion) {
+          db.createObjectStore('covers', { keyPath: 'fid' });
+          return;
+        }
+        if (db.objectStoreNames.contains('totals'))
+          db.deleteObjectStore('totals');
+        const covers = req.transaction!.objectStore('covers');
+        covers.deleteIndex('inserted');
+        // Seed LRU from v1/v2 insertion times without rewriting the images.
+        const scan = covers.openCursor();
+        scan.onsuccess = () => {
+          const cursor = scan.result;
+          if (!cursor) return;
+          const { fid, image, inserted } = cursor.value as CoverRecord;
+          access.put({ fid, at: inserted, bytes: image.size });
+          cursor.continue();
+        };
       };
       req.onerror = () => reject(req.error);
       req.onsuccess = () => {
@@ -67,36 +88,116 @@ function openCache() {
   return opening;
 }
 
-async function read(fid: string): Promise<CoverRecord | undefined> {
+async function read(
+  fid: string,
+  file?: File,
+): Promise<CoverRecord | undefined> {
   const db = await openCache();
   return new Promise((resolve, reject) => {
-    const req = db.transaction('covers').objectStore('covers').get(fid);
-    req.onsuccess = () => resolve(req.result as CoverRecord | undefined);
-    req.onerror = () => reject(req.error);
+    const tx = db.transaction(['covers', 'access'], 'readwrite');
+    const req = tx.objectStore('covers').get(fid);
+    req.onsuccess = () => {
+      const row = req.result as CoverRecord | undefined;
+      if (
+        !row ||
+        (file &&
+          (row.version !== LOCAL_VERSION ||
+            row.size !== file.size ||
+            row.lastModified !== file.lastModified))
+      ) {
+        resolve(undefined);
+        return;
+      }
+      // A failed metadata touch must not prevent a cache hit.
+      resolve(row);
+      tx.objectStore('access').put({
+        fid,
+        at: Date.now(),
+        bytes: row.image.size,
+      });
+    };
+    tx.onabort = () => reject(tx.error);
   });
 }
 
-async function write(record: CoverRecord) {
-  const db = await openCache();
+export function reclaimBytes(estimate: StorageEstimate, incoming: number) {
+  const { usage, quota } = estimate;
+  if (!quota || usage === undefined || incoming >= quota) return 0;
+  // Above 98%, make room for the next image without purging unrelated data.
+  return usage + incoming >= quota * 0.98 ? incoming : 0;
+}
+
+function evict(db: IDBDatabase, protect: string, remaining: number) {
   return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction('covers', 'readwrite');
-    const store = tx.objectStore('covers');
-    store.put(record);
-    const count = store.count();
-    count.onsuccess = () => {
-      let excess = count.result - MAX_COVERS;
-      if (excess <= 0) return;
-      const oldest = store.index('inserted').openCursor();
-      oldest.onsuccess = () => {
-        const cursor = oldest.result;
-        if (!cursor) return;
+    const tx = db.transaction(['access', 'covers'], 'readwrite');
+    const scan = tx.objectStore('access').index('at').openCursor();
+    scan.onsuccess = () => {
+      const cursor = scan.result;
+      if (!cursor) return;
+      if (cursor.primaryKey !== protect) {
+        remaining -= cursor.value.bytes;
+        tx.objectStore('covers').delete(cursor.primaryKey);
         cursor.delete();
-        if (--excess > 0) cursor.continue();
-      };
+      }
+      if (remaining > 0) cursor.continue();
     };
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
+}
+function put(db: IDBDatabase, record: CoverRecord) {
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['covers', 'access'], 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+    tx.objectStore('covers').put(record);
+    tx.objectStore('access').put({
+      fid: record.fid,
+      at: Date.now(),
+      bytes: record.image.size,
+    });
+  });
+}
+async function write(record: CoverRecord) {
+  const db = await openCache();
+  const bytes = record.image.size;
+  const estimate = await navigator.storage?.estimate?.().catch(() => undefined);
+  if (estimate?.quota && bytes >= estimate.quota) return;
+  const needed = reclaimBytes(estimate ?? {}, bytes);
+  if (needed) await evict(db, record.fid, needed);
+  try {
+    await put(db, record);
+  } catch (error) {
+    // Quota estimates can lag behind writes. Commit eviction separately before one retry.
+    if (
+      !(error instanceof DOMException) ||
+      !['QuotaExceededError', 'UnknownError', 'AbortError'].includes(error.name)
+    )
+      throw error;
+    await evict(db, record.fid, bytes);
+    await put(db, record);
+  }
+}
+
+export async function localCover(
+  fid: string,
+  file: File,
+  generate: () => Promise<Blob>,
+) {
+  if (!fid.startsWith('local:')) throw Error('无效的本地缓存键');
+  const { size, lastModified } = file;
+  const old = await read(fid, file).catch(() => undefined);
+  if (old) return { image: old.image, hit: true };
+  const image = await generate();
+  await write({
+    fid,
+    image,
+    version: LOCAL_VERSION,
+    size,
+    lastModified,
+    inserted: Date.now(),
+  }).catch(() => {});
+  return { image, hit: false };
 }
 
 async function toDataUrl(blob: Blob) {
@@ -219,7 +320,8 @@ export async function thumbnail(
       } catch {
         /* The default card remains available when a cover cannot be retrieved. */
       }
-      if (failed.size >= MAX_COVERS) failed.delete(failed.keys().next().value!);
+      if (failed.size >= MAX_FAILED_REQUESTS)
+        failed.delete(failed.keys().next().value!);
       failed.set(queueKey, Date.now() + 60_000);
       return EMPTY;
     })

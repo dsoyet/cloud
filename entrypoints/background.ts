@@ -7,19 +7,34 @@ import { startPrg } from '../lib/prg/background';
 
 export default defineBackground(() => {
   startPrg();
+  const openLocal = () =>
+    browser.tabs.create({ url: browser.runtime.getURL('/local.html') });
+  browser.action.onClicked.addListener(() => {
+    void openLocal();
+  });
   let covering = false;
   browser.runtime.onMessage.addListener((raw: unknown, sender, reply) => {
     if (
       sender.id !== browser.runtime.id ||
       !sender.tab ||
       !sender.url ||
-      !fileRoute(sender.url) ||
+      (!fileRoute(sender.url) &&
+        sender.url.split('#')[0] !== browser.runtime.getURL('/local.html')) ||
       typeof raw !== 'object' ||
       raw === null ||
       !('type' in raw)
     )
       return;
     const msg = raw as Record<string, unknown>;
+    // Only the matching isolated content script can return this challenge to its own frame.
+    if (
+      msg.type === 'explorer:attach' &&
+      sender.tab.id != null &&
+      sender.url.startsWith(browser.runtime.getURL('/local.html') + '#')
+    ) {
+      void browser.tabs.sendMessage(sender.tab.id, msg).catch(() => {});
+      return;
+    }
     if (msg.type === 'prg:open-settings') {
       void browser.runtime.openOptionsPage().then(
         () => reply(true),

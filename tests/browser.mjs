@@ -1,3 +1,4 @@
+import { seedLegacy, unified, embeddedMounts } from './unified.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -22,15 +23,9 @@ const manifest = JSON.parse(
 assert.equal(manifest.manifest_version, 3);
 assert.deepEqual(manifest.permissions, ['storage', 'alarms']);
 assert.deepEqual(manifest.host_permissions, [
-  'https://webapi.115.com/*',
-  'https://cdnimg.115.com/*',
-  'https://cdnuni.115.com/*',
-  'https://cdnfhnfdfs.115.com/*',
-  'https://cdnfhnfile.115.com/*',
+  'https://*.115.com/*',
   'https://cdnfhnfile.115cdn.net/*',
-  'https://clouddownload.115.com/*',
-  'https://my.115.com/*',
-  'https://uplb.115.com/*',
+
   'https://fhnfile.oss-cn-shenzhen.aliyuncs.com/*',
 ]);
 assert.equal(manifest.content_scripts[0].world, 'ISOLATED');
@@ -47,6 +42,10 @@ const child = spawn(
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-backgrounding-occluded-windows',
+    '--disable-features=CalculateNativeWinOcclusion',
+    '--disable-renderer-backgrounding',
+    '--window-size=1280,780',
+    '--force-device-scale-factor=1',
     '--app=about:blank',
   ],
   { stdio: 'ignore' },
@@ -283,6 +282,7 @@ try {
   const worker =
     context.serviceWorkers()[0] ??
     (await context.waitForEvent('serviceworker'));
+  await seedLegacy(worker);
   assert.equal(await stubLibrary(worker), 'Cloud115');
   assert.equal(
     await worker.evaluate(() =>
@@ -294,10 +294,13 @@ try {
     'the extension can download subtitles from the 115 file CDN',
   );
   await page.goto('https://115.com/storage/allfiles?outer=1');
-  const host = page.locator('cloud115-explorer');
+  const shell = page.locator('cloud115-explorer');
+  const host = shell.frameLocator('iframe[title="Cloud115 Explorer"]');
   const grid = host.locator('[data-explorer-grid]');
-  await grid.waitFor();
   await page.bringToFront();
+  await grid.waitFor();
+  await grid.locator('[title="115网盘"]').dispatchEvent('click');
+  await grid.locator('[title="样本目录"]').waitFor({ timeout: 2500 });
   assert.equal(await grid.locator('button').count(), 2);
   assert.deepEqual(
     await host.locator('.explorer-file-scroll').evaluate((el) => {
@@ -317,7 +320,7 @@ try {
   const toggleTheme = toolbar.getByRole('button', { name: '深色主题' });
   const toolbarLayout = () =>
     toolbar.evaluate((el) => {
-      const [path, actions] = el.children;
+      const [, path, actions] = el.children;
       const center = (node) => {
         const box = node.getBoundingClientRect();
         return box.top + box.height / 2;
@@ -329,7 +332,7 @@ try {
     });
   assert.equal(await app.getAttribute('data-theme'), 'light');
   assert.equal((await toolbarLayout()).sameRow, true);
-  await toggleTheme.click();
+  await toggleTheme.press('Enter');
   assert.equal(await toggleTheme.getAttribute('aria-pressed'), 'true');
   assert.equal(
     await app.evaluate((el) => getComputedStyle(el).backgroundColor),
@@ -342,17 +345,35 @@ try {
       .evaluate((el) => getComputedStyle(el).backgroundColor),
     'rgb(28, 35, 46)',
   );
-  await appWindow.send('Emulation.setDeviceMetricsOverride', {
-    width: 360,
-    height: 700,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-  const narrow = await toolbarLayout();
-  assert.deepEqual(narrow, { sameRow: true, scrollable: true });
-  await appWindow.send('Emulation.clearDeviceMetricsOverride');
+  const embeddedFrame = shell.locator('iframe[title="Cloud115 Explorer"]');
+  async function resize(width) {
+    await embeddedFrame.evaluate((el, width) => {
+      el.style.width = width;
+    }, width);
+    await toolbar.evaluate(
+      (el, narrow) =>
+        new Promise((resolve, reject) => {
+          const observer = new ResizeObserver(() => {
+            if (el.clientWidth <= 360 !== narrow) return;
+            clearTimeout(timer);
+            observer.disconnect();
+            resolve();
+          });
+          const timer = setTimeout(() => {
+            observer.disconnect();
+            reject(Error('Toolbar did not resize'));
+          }, 4000);
+          observer.observe(el);
+        }),
+      width === '360px',
+    );
+  }
+  await resize('360px');
+  assert.deepEqual(await toolbarLayout(), { sameRow: true, scrollable: true });
+  await resize('100%');
   await page
     .frameLocator('iframe[src="/storage/allfiles?cid=2"]')
+    .frameLocator('iframe[title="Cloud115 Explorer"]')
     .locator('[data-explorer-grid]')
     .waitFor();
   await page
@@ -368,13 +389,14 @@ try {
   );
 
   await host.getByRole('slider').fill('8');
-  await host.getByRole('button', { name: /下一页/ }).click();
+  await host.getByRole('button', { name: /下一页/ }).press('Enter');
+  await grid.locator('button').nth(1).waitFor({ state: 'detached' });
   await grid.locator('button').first().waitFor();
   assert.equal(await grid.locator('button').count(), 1);
-  await host.getByRole('button', { name: /上一页/ }).click();
+  await host.getByRole('button', { name: /上一页/ }).press('Enter');
   await grid.getByRole('button', { name: '样本目录' }).waitFor();
   const rootFolder = toolbar.getByRole('button', {
-    name: '根目录',
+    name: '打开目录树',
     exact: true,
   });
   assert.equal(
@@ -382,14 +404,17 @@ try {
     0,
   );
   assert.equal(await rootFolder.getAttribute('aria-haspopup'), 'dialog');
-  await rootFolder.click();
+  await rootFolder.press('Enter');
   const tree = host.getByRole('dialog', { name: '目录树' });
   assert.equal(await rootFolder.getAttribute('aria-expanded'), 'true');
   assert.equal(
     await tree.evaluate((el) => getComputedStyle(el).backgroundColor),
     'rgb(28, 35, 46)',
   );
-  await tree.getByRole('button', { name: '📁 样本目录', exact: true }).click();
+  await tree.getByRole('button', { name: '展开 115网盘' }).press('Enter');
+  await tree
+    .getByRole('button', { name: '📁 样本目录', exact: true })
+    .press('Enter');
   const videoCard = grid.locator('button[title="测试视频"]');
   await videoCard.waitFor();
   const covers = grid.locator('img[src^="data:image/png;base64,"]');
@@ -411,24 +436,29 @@ try {
           .length,
     );
   const beforeReopen = await directoryReads();
-  await rootFolder.click();
-  await tree.getByRole('button', { name: '根目录', exact: true }).click();
-  await grid.getByRole('button', { name: '样本目录', exact: false }).click();
+  await rootFolder.press('Enter');
+  await tree
+    .getByRole('button', { name: '根目录', exact: true })
+    .press('Enter');
+  await grid.locator('[title="115网盘"]').press('Enter');
+  await grid
+    .getByRole('button', { name: '样本目录', exact: false })
+    .press('Enter');
   await covers.nth(2).waitFor();
   assert.equal(await directoryReads(), beforeReopen);
   assert.equal(
     await worker.evaluate(() => globalThis.coverFixtureRequests.length),
     3,
   );
-  await rootFolder.click();
-  await tree.getByRole('button', { name: '关闭', exact: true }).click();
+  await rootFolder.press('Enter');
+  await tree.getByRole('button', { name: '关闭', exact: true }).press('Enter');
   assert.equal(await rootFolder.getAttribute('aria-expanded'), 'false');
   assert.equal(await videoCard.isVisible(), true);
   assert.equal(await grid.getByRole('button', { name: '样本目录' }).count(), 0);
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   await page.keyboard.press('f');
   await host.getByRole('dialog', { name: '全屏缩略图' }).waitFor();
-  await host.getByRole('button', { name: '退出全屏' }).click();
+  await host.getByRole('button', { name: '退出全屏' }).press('Enter');
 
   const fileListUrl = page.url();
   const windowCount = context.pages().length;
@@ -472,7 +502,7 @@ try {
   assert.ok(clipBuffer.length > 100);
   const legacy = host.getByRole('dialog', { name: 'Explorer 播放器' });
   const canvas = legacy.locator('canvas');
-  await videoCard.click();
+  await videoCard.press('Enter');
   await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
   const media = legacy.locator('video');
   assert.equal(await media.evaluate((el) => el.videoWidth), 160);
@@ -499,27 +529,32 @@ try {
     // Decoding can succeed while the Babylon canvas stays black. Inspect its rendered pixels.
     let pixel = [0, 0, 0];
     for (let attempt = 0; attempt < 8; attempt++) {
-      const screenshot = await canvas.screenshot();
-      pixel = await page.evaluate(async (data) => {
-        const frame = new Image();
-        frame.src = 'data:image/png;base64,' + data;
-        await frame.decode();
+      pixel = await canvas.evaluate(async (frame) => {
         const probe = document.createElement('canvas');
         probe.width = probe.height = 1;
-        const context = probe.getContext('2d');
-        context.drawImage(
-          frame,
-          Math.floor(frame.width / 2),
-          Math.floor(frame.height / 2),
-          1,
-          1,
-          0,
-          0,
-          1,
-          1,
-        );
-        return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
-      }, screenshot.toString('base64'));
+        const ctx = probe.getContext('2d');
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(Error('No animation frame')),
+            3000,
+          );
+          requestAnimationFrame(() => {
+            clearTimeout(timer);
+            ctx.drawImage(
+              frame,
+              Math.floor(frame.width / 2),
+              Math.floor(frame.height / 2),
+              1,
+              1,
+              0,
+              0,
+              1,
+              1,
+            );
+            resolve([...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3));
+          });
+        });
+      });
       if (pixel[2] > 35 && pixel[2] > pixel[0]) return;
       await setTimeout(100);
     }
@@ -537,12 +572,18 @@ try {
   assert.equal(await canvas.getAttribute('data-mode'), 'sbs');
   await assertRenderedVideo();
   await canvas.press('ArrowDown');
-  await legacy.getByRole('status').filter({ hasText: '2/3' }).waitFor();
+  await worker.evaluate(async () => {
+    for (let i = 0; i < 40; i++) {
+      if (globalThis.playerFixtureRequests.includes('ClipNext')) return;
+      await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    throw Error(JSON.stringify(globalThis.playerFixtureRequests));
+  });
   await caption.waitFor({ state: 'detached' });
   await canvas.press('q');
   await legacy.waitFor({ state: 'detached' });
   await videoCard.waitFor();
-  await videoCard.click();
+  await videoCard.press('Enter');
   await canvas.locator('xpath=self::*[@data-mode="2d"]').waitFor();
   await media.evaluate((el) => el.pause());
   await canvas.press('a');
@@ -572,12 +613,14 @@ try {
   assert.equal(context.pages().length, windowCount);
   assert.equal(page.url(), fileListUrl);
 
-  const player = host.getByRole('dialog', { name: '115 官方播放器' });
+  const player = shell.getByRole('dialog', { name: '115 官方播放器' });
   const frame = player.frameLocator('iframe[title="115 视频播放"]');
   const playerPath = 'https://115.com/players/video/ClipBlocked';
   const blocked = grid.locator('button[title="需官方播放"]');
-  await blocked.click();
-  await legacy.getByRole('button', { name: '用 115 官方播放器打开' }).click();
+  await blocked.press('Enter');
+  await legacy
+    .getByRole('button', { name: '用 115 官方播放器打开' })
+    .press('Enter');
   await player.waitFor();
   assert.equal(await player.locator('iframe').getAttribute('src'), playerPath);
   await frame.locator('body').waitFor();
@@ -590,16 +633,18 @@ try {
   assert.equal(page.url(), fileListUrl);
   await frame.locator('body').press('Escape');
   await player.waitFor({ state: 'detached' });
-  await blocked.click();
-  await legacy.getByRole('button', { name: '用 115 官方播放器打开' }).click();
-  await player.getByRole('button', { name: '关闭播放器' }).click();
+  await blocked.press('Enter');
+  await legacy
+    .getByRole('button', { name: '用 115 官方播放器打开' })
+    .press('Enter');
+  await player.getByRole('button', { name: '关闭播放器' }).press('Enter');
   await player.waitFor({ state: 'detached' });
   assert.equal(await host.getByRole('slider').inputValue(), '8');
   assert.equal(page.url(), fileListUrl);
 
-  await host.getByRole('button', { name: '115 官方界面' }).click();
+  await host.getByRole('button', { name: '115 官方界面' }).press('Enter');
   await page.waitForURL(/cid=2/);
-  await host.getByRole('button', { name: '打开 Explorer' }).waitFor();
+  await shell.getByRole('button', { name: '打开 Explorer' }).waitFor();
   await page.bringToFront();
   assert.equal(
     await page.locator('#upload').evaluate((button) => {
@@ -617,7 +662,10 @@ try {
     true,
   );
   await page.locator('#upload[data-clicked="1"]').waitFor();
-  await host.getByRole('button', { name: '打开 Explorer' }).click();
+  await shell
+    .getByRole('button', { name: '打开 Explorer' })
+    .dispatchEvent('click');
+  await page.waitForURL(/cid=2$/);
   await grid.waitFor();
 
   const workerClosed = worker.waitForEvent('close');
@@ -648,19 +696,19 @@ try {
     .getAttribute('title');
   assert.match(counts, /115 接口请求 1 · 封面下载请求 0 · 本地封面命中 3/);
   assert.equal(await host.getByRole('slider').inputValue(), '8');
-  assert.equal(await host.count(), 1);
+  assert.equal(await shell.count(), 1);
   assert.equal(await app.getAttribute('data-theme'), 'dark');
   assert.equal(await toggleTheme.getAttribute('aria-pressed'), 'true');
-  await toggleTheme.click();
+  await toggleTheme.press('Enter');
   assert.equal(await app.getAttribute('data-theme'), 'light');
 
   await page.evaluate(() => history.pushState({}, '', '/storage/other'));
-  await host.waitFor({ state: 'detached' });
+  await shell.waitFor({ state: 'detached' });
   await page.evaluate(() =>
     history.pushState({}, '', '/storage/allfiles?cid=2'),
   );
   await grid.waitFor();
-  assert.equal(await host.count(), 1);
+  assert.equal(await shell.count(), 1);
 
   await page.goto('https://115.com/unmatched');
   await page.evaluate(async (base64) => {
@@ -711,6 +759,8 @@ try {
     ['/' + '4'.repeat(32)],
     'a rate-limited CDN response stops the remaining downloads',
   );
+  await unified(page, restarted, clipBuffer);
+  await embeddedMounts(page, host, grid);
   console.log(
     'PASS: 115 App Mode, CDP, MV3 reload, SolidJS and UnoCSS, iframe scope, SPA disposal',
   );

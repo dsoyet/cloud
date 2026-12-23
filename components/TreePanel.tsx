@@ -1,15 +1,24 @@
 import { createResource, createSignal, For, onMount, Show } from 'solid-js';
 import { loadFolders, type TreeNode } from '../lib/tree';
 
+import type { PageData } from '../lib/model';
+type List = (cid: string) => Promise<PageData>;
+async function folders(cid: string, local?: List, fresh = false) {
+  if (!local || /^\d+$/.test(cid)) return loadFolders(cid, fresh);
+  return (await local(cid)).data.flatMap((f) =>
+    f.cid ? [{ cid: f.cid, name: f.n }] : [],
+  );
+}
 function TreeNodeView(props: {
   node: TreeNode;
+  local?: List;
   depth: number;
   onClick: (cid: string) => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [children, { refetch }] = createResource(
-    () => open() && props.depth < 2 && props.node.cid,
-    (cid) => loadFolders(cid),
+    () => open() && (!!props.local || props.depth < 2) && props.node.cid,
+    (cid) => folders(cid, props.local),
   );
   return (
     <div>
@@ -20,7 +29,7 @@ function TreeNodeView(props: {
           'font-size': '13px',
         }}
       >
-        <Show when={props.depth < 2}>
+        <Show when={!!props.local || props.depth < 2}>
           <button
             type="button"
             aria-label={'展开 ' + props.node.name}
@@ -41,7 +50,17 @@ function TreeNodeView(props: {
       <Show when={open()}>
         <Show
           when={!children.error}
-          fallback={<button onClick={() => void refetch()}>重试</button>}
+          fallback={
+            <button
+              onClick={() =>
+                props.local && props.node.cid.startsWith('local:')
+                  ? props.onClick(props.node.cid)
+                  : void refetch()
+              }
+            >
+              {props.node.cid.startsWith('local:') ? '打开并检查权限' : '重试'}
+            </button>
+          }
         >
           <Show
             when={!children.loading}
@@ -50,6 +69,7 @@ function TreeNodeView(props: {
             <For each={children()} fallback={<p class="px-2">无子目录</p>}>
               {(child) => (
                 <TreeNodeView
+                  local={props.local}
                   node={child}
                   depth={props.depth + 1}
                   onClick={props.onClick}
@@ -64,12 +84,14 @@ function TreeNodeView(props: {
 }
 
 export default function TreePanel(props: {
+  local?: List;
   onNavigate: (cid: string) => void;
   onClose: () => void;
 }) {
   const [tree, { refetch }] = createResource<TreeNode[], boolean, boolean>(
     () => true,
-    (_, info) => loadFolders('0', info.refetching === true),
+    (_, info) =>
+      folders(props.local ? '/' : '0', props.local, info.refetching === true),
   );
   let panel: HTMLDivElement | undefined;
   onMount(() => panel?.focus());
@@ -104,7 +126,10 @@ export default function TreePanel(props: {
         </button>
       </div>
       <div class="overflow-auto p-2">
-        <button class="explorer-action" onClick={() => props.onNavigate('0')}>
+        <button
+          class="explorer-action"
+          onClick={() => props.onNavigate(props.local ? '/' : '0')}
+        >
           根目录
         </button>
         <Show
@@ -115,6 +140,7 @@ export default function TreePanel(props: {
             <For each={tree()}>
               {(node) => (
                 <TreeNodeView
+                  local={props.local}
                   node={node}
                   depth={0}
                   onClick={props.onNavigate}

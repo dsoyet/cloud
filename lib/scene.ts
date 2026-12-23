@@ -1,3 +1,4 @@
+import { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import { Engine } from '@babylonjs/core/Engines/engine';
 // Babylon's modular WebGL engine registers these separately from VideoTexture.
 import '@babylonjs/core/Engines/Extensions/engine.dynamicTexture';
@@ -18,9 +19,11 @@ export function mountScene(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement,
   signal: AbortSignal,
+  maxFPS?: number,
 ) {
   const engine = new Engine(canvas, true);
   try {
+    if (maxFPS) engine.maxFPS = maxFPS;
     const scene = new Scene(engine);
     scene.clearColor = new Color4(0, 0, 0, 1);
     const cam = new FreeCamera('cam', new Vector3(0, 0, 0), scene);
@@ -103,16 +106,78 @@ export function mountScene(
         })
         .catch(() => {});
     }
+    // Local scans use one lazily allocated texture across both projections.
+    // The regular video stays bound until the first decoded frame is ready.
+    let scan: Texture | undefined;
+    let preview = false;
+    function mapPreview() {
+      if (!scan || !preview) return;
+      const stereo = sphere.isEnabled();
+      scan.vScale = stereo ? -1 : 1;
+      scan.vOffset = stereo ? 1 : 0;
+      scan.uScale = stereo ? 0.5 : 1;
+      scan.uOffset = 0;
+      mat.emissiveTexture = stereo ? scan : vidTex;
+      mat2D.emissiveTexture = stereo ? vidTex2D : scan;
+    }
     engine.runRenderLoop(() => scene.render());
     return {
+      fps: () => engine.getFps(),
+      afterDraw(fn: () => void) {
+        scene.onAfterRenderObservable.addOnce(fn);
+      },
+      showFrame(frame: VideoFrame) {
+        if (!scan) {
+          scan = new Texture(null, scene, true, false);
+          scan._texture = engine.createDynamicTexture(
+            frame.displayWidth,
+            frame.displayHeight,
+            false,
+            Texture.BILINEAR_SAMPLINGMODE,
+          );
+          scan._texture.format = 5;
+        }
+        // Babylon 9 types only expose video elements. Its WebGL backend
+        // forwards this TexImageSource synchronously to texImage2D.
+        engine.updateVideoTexture(
+          scan.getInternalTexture(),
+          frame as unknown as HTMLVideoElement,
+          false,
+        );
+        if (!scan.isReady() || scan.getInternalTexture()?._isDisabled)
+          throw Error('关键帧纹理不可用');
+        if (!preview) {
+          preview = true;
+          mapPreview();
+        }
+      },
+      clearPreview() {
+        preview = false;
+        mat.emissiveTexture = vidTex;
+        mat2D.emissiveTexture = vidTex2D;
+        scan?.dispose();
+        scan = undefined;
+      },
+      showVideo() {
+        const active = sphere.isEnabled() ? vidTex : vidTex2D;
+        if (video.readyState < 2 || !active.getInternalTexture()) return false;
+        // Paused VideoTexture.update() may skip an already captured still.
+        engine.updateVideoTexture(active.getInternalTexture(), video, false);
+        preview = false;
+        mat.emissiveTexture = vidTex;
+        mat2D.emissiveTexture = vidTex2D;
+        return true;
+      },
       mode(sbs: boolean) {
         sphere.setEnabled(sbs);
         plane2D.setEnabled(!sbs);
         vidTex.uScale = sbs ? 0.5 : 1;
         vidTex.uOffset = 0;
+        mapPreview();
       },
       resize: () => engine.resize(),
       dispose() {
+        scan?.dispose();
         xrExperience?.dispose();
         engine.dispose();
       },

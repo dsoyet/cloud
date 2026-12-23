@@ -1,4 +1,6 @@
 export interface FileItem {
+  local?: FileSystemFileHandle;
+  localSubtitles?: FileSystemFileHandle[];
   fid?: string;
   cid?: string;
   n: string;

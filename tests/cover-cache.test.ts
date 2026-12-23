@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { coverIdentity } from '../lib/cover-cache.ts';
+import { coverIdentity, reclaimBytes } from '../lib/cover-cache.ts';
 
 test('uses a stable file ID and path for both old and current CDN cover routes', () => {
   const path = '/' + 'a'.repeat(32);
@@ -41,4 +41,13 @@ test('uses a stable file ID and path for both old and current CDN cover routes',
     coverIdentity('41', 'https://cdnimg.115.com/settings'),
     undefined,
   );
+});
+
+test('reclaims only under storage pressure, independent of absolute cache size', () => {
+  const gib = 1024 ** 3;
+  assert.equal(reclaimBytes({}, gib), 0);
+  assert.equal(reclaimBytes({ usage: 4 * gib, quota: 10 * gib }, gib), 0);
+  assert.equal(reclaimBytes({ usage: 97, quota: 100 }, 1), 1);
+  assert.equal(reclaimBytes({ usage: 99, quota: 100 }, 5), 5);
+  assert.equal(reclaimBytes({ usage: 99, quota: 100 }, 101), 0);
 });
